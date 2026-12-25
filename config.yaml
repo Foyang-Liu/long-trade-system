@@ -1,0 +1,43 @@
+# Settings for the quant trading service. Secrets go in .env, not here.
+database: data/quant.db
+
+provider:
+  # sample: the free sample (Dow 30 stocks, last 5 years)
+  # full:   the paid full-history plan
+  mode: sample
+  benchmark: SPY
+  sample_tickers: [AAPL, AMGN, AMZN, AXP, BA, CAT, CRM, CSCO, CVX, DIS, GOOGL, GS, HD, HON, IBM, JNJ,
+                   JPM, KO, MCD, MMM, MRK, MSFT, NKE, NVDA, PG, SHW, TRV, UNH, V, WMT]
+
+# Which stocks a strategy may choose from (service design, section 2.4).
+universe:
+  min_turnover_usd: 5000000
+  min_price_usd: 5
+  min_listed_months: 12
+
+quality:
+  min_coverage: 0.98
+  max_daily_move: 0.5
+
+# Used by the backtest. Slippage is an assumption.
+backtest:
+  starting_cash_usd: 100000
+  slippage: 0.0005              # 0.05% worse than the opening price
+  broker_fee_usd: 1             # per trade
+  regulatory_fee_on_sales: 0.00003
+  loss_limit: 0.5               # early warning at 50% below the purchase price
+
+# How history is split when a rule is trained (service design, section 2.6).
+training:
+  full:   {train_years: 8, gap_years: 1, test_years: 2, reserved_years: 3}
+  # Practice only: the free sample is too short for a real split.
+  sample: {train_years: 1, gap_years: 0.25, test_years: 0.5, reserved_years: 0.5}
+
+# What a rule must reach before its paper trial (service design, section 2.7).
+pass_marks:
+  yearly_return_above_index: 0.02
+  share_of_12_month_periods_ahead: 0.6
+  worst_fall_compared_with_index: 1.2
+  closed_trades: 100
+  confidence_not_luck: 0.9
+  max_submissions: 3            # per strategy

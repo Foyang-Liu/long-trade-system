@@ -1,0 +1,17 @@
+strategy: us-trend-12m
+market: US
+idea: Stocks with strong 12-month trends tend to keep rising
+min_holding_months: 3        # lower values are rejected
+max_positions: 20            # equal weight
+confirm_days: 5              # conditions must hold for 5 trading days in a row
+rank_by: return_12m_rank     # which to pick when more stocks qualify than there is room for
+buy_when:
+  all:
+    - { factor: return_12m_rank, op: ">=", value: { param: buy_rank } }
+    - { factor: price_vs_avg_200d, op: ">", value: 0 }
+sell_when:
+  any:
+    - { factor: return_12m_rank, op: "<", value: { param: sell_rank } }
+params:
+  buy_rank:  { choices: [0.80, 0.85, 0.90], default: 0.90 }
+  sell_rank: { choices: [0.40, 0.50, 0.60], default: 0.50 }
