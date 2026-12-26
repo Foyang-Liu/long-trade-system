@@ -16,6 +16,8 @@ b.ok{color:var(--ok)}b.warning{color:var(--warning)}b.problem{color:var(--proble
 .soft{color:var(--soft)}form{display:flex;gap:10px;flex-wrap:wrap;align-items:end}label{font-size:14px;color:var(--soft)}
 input,button{display:block;font:inherit;padding:8px 10px;min-height:44px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 button{background:#00463c;color:#fff;border:0;font-weight:700;padding-inline:18px;cursor:pointer}
+button.quiet{background:none;color:var(--ink);border:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600;min-height:44px;display:list-item;align-content:center}details form{margin:8px 0 16px}
 """
 
 

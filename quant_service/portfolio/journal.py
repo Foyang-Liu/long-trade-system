@@ -1,10 +1,20 @@
 """What was decided about each signal and why, and which stocks you want watched or left alone."""
 import sqlite3
 from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from quant_service.db.queries import find_instrument
 from quant_service.portfolio import PortfolioError, Preference
 from quant_service.scanner.signals import get_signal, mark_decided
+
+
+class NewDecision(BaseModel):
+    """From the API or the signals page. A purchase or sale is recorded as a trade instead."""
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["skip"]
+    reasons: Annotated[str, StringConstraints(strip_whitespace=True), Field(min_length=1, max_length=500)]
 
 
 def record_decision(conn: sqlite3.Connection, signal_id: int, decision: str, reasons: str, now: datetime) -> None:

@@ -2,13 +2,12 @@ import re
 from datetime import date
 
 import pytest
+from clients import owner
 from conftest import TREND_RULE
 from fake_sharadar import NOW
-from fastapi.testclient import TestClient
 from market import make_rule
 from scanning import evening, put_on, scan_days
 
-from quant_service.api.app import create_app
 from quant_service.db import connect
 from quant_service.jobs.practice import practice_config, practise
 from quant_service.portfolio.trades import record_trade
@@ -30,7 +29,7 @@ def test_practice_leaves_everything_real_alone(conn, market):
     assert copy.execute("SELECT status FROM strategy_versions").fetchone()[0] == "paper"
     assert copy.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
     for config, marked in ((market, False), (practice_config(market), True)):
-        page = TestClient(create_app(config), base_url="http://localhost").get("/signals").text
+        page = owner(config).get("/signals").text
         assert ("Practice copy" in page) is marked
 
 
@@ -43,7 +42,7 @@ def client(conn, market):
     record_trade(conn, signal["symbol"], "buy", 3, 50, 1, evening("2024-06-18"), date(2024, 6, 18), signal["id"])
     conn.execute("UPDATE instruments SET name = 'Fish & <i>Chips</i>'")
     conn.commit()
-    return TestClient(create_app(market), base_url="http://localhost")
+    return owner(market)
 
 
 def test_pages_show_signals_portfolio_and_model(client):
@@ -58,8 +57,8 @@ def test_pages_show_signals_portfolio_and_model(client):
 
 
 def test_empty_pages_say_what_to_do(config):
-    empty = TestClient(create_app(config), base_url="http://localhost")
-    assert "No signals yet" in empty.get("/signals").text and "Record one with" in empty.get("/portfolio").text
+    empty = owner(config)
+    assert "No signals yet" in empty.get("/signals").text and "Record one on the" in empty.get("/portfolio").text
 
 
 def test_the_api_has_the_same(client):

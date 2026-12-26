@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from quant_service.config import load_config
+from quant_service.config import create_keys, load_config
 
 PROJECT = Path(__file__).parents[2]
 
@@ -10,7 +10,7 @@ PROJECT = Path(__file__).parents[2]
 @pytest.fixture
 def folder(tmp_path, monkeypatch) -> Path:
     for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "EMAIL_FROM",
-                 "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL"):
+                 "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL", "OWNER_KEY", "TRADER_KEY"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "config.yaml").write_text((PROJECT / "config.yaml").read_text())
     return tmp_path
@@ -62,3 +62,28 @@ def test_incomplete_settings_are_explained(folder, text, message):
     (folder / ".env").write_text(text)
     with pytest.raises(SystemExit, match=message):
         load_config(folder)
+
+
+def test_new_keys_are_random_and_keep_the_rest_of_the_file(folder):
+    path = folder / ".env"
+    path.write_text(EMAIL + "OWNER_KEY=\n# a note\n")
+    assert create_keys(folder) == ["OWNER_KEY", "TRADER_KEY"]
+    config, text = load_config(folder), path.read_text()
+    assert len(config.keys.owner) >= 40 and config.keys.owner != config.keys.trader
+    assert text.startswith(EMAIL + "# a note\n") and text.count("OWNER_KEY=") == 1
+    assert path.stat().st_mode & 0o077 == 0  # Other users of the machine cannot read it.
+    assert config.keys.owner not in repr(config) and config.keys.trader not in repr(config)
+    assert create_keys(folder) == [] and path.read_text() == text
+
+
+def test_keys_can_be_made_without_an_env_file(folder):
+    create_keys(folder)
+    assert load_config(folder).keys.owner
+
+
+@pytest.mark.parametrize("owner, trader", [("short", ""), ("k" * 40, "k" * 40)])
+def test_weak_keys_are_refused_without_showing_them(folder, owner, trader):
+    (folder / ".env").write_text(f"OWNER_KEY={owner}\nTRADER_KEY={trader}\n")
+    with pytest.raises(SystemExit, match="must differ and have at least 32") as error:
+        load_config(folder)
+    assert owner not in str(error.value)

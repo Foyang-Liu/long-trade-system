@@ -4,6 +4,7 @@ A personal assistant that watches the US stock market for opportunities worth ho
 
 - [High-level design](docs/high-level-design.md)
 - [Quant trading service design](docs/quant-service-design.md)
+- [AI agents design](docs/agents-design.md)
 
 ## What works today
 
@@ -14,18 +15,21 @@ The quant trading service, steps 1 to 4:
 3. It trains a rule: it finds good values for the rule's parameters, tests them on years it has not seen, and decides with fixed checks whether the rule passes.
 4. Every trading day it scans the market with the strategies that passed, emails you the signals, watches the stocks you own, and tells you when something breaks.
 
-The AI agents do not exist yet. Until then the service emails you directly.
+The AI agents do not exist yet. The service is ready for them: it has keys, a place for their reviews, and a limit on what they may spend. Until they exist, it emails you directly.
 
 ## Run it
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which also installs the right Python version. In this folder:
 
 ```sh
+uv run quant keys      # once: make the keys for the web pages and the AI agents
 uv run quant update    # download new data (about 15 seconds for the free sample)
 uv run quant serve     # then open http://localhost:8321/status
 uv run quant status    # the same checks, in the terminal
 uv run quant backtest strategies/us-trend-12m.yaml    # test a rule and write a report
 ```
+
+The first time, each browser asks you to log in. Paste the value of `OWNER_KEY` from the file `.env`. Its name starts with a dot, so Finder hides it until you press Cmd+Shift+. (full stop).
 
 It starts with Sharadar's free sample: 30 large companies and the last 5 years. No account is needed. The sample is only good for checking that everything runs. It cannot show whether a rule works, because it is short and contains only companies that did well enough to stay large.
 
@@ -65,6 +69,8 @@ uv run quant run      # all day: does the same at 23:45 New York time, and serve
 
 ## Signals and your portfolio
 
+The easiest way to record a trade or a skip is **Record what you did** under the signal, at http://localhost:8321/signals. On the command line:
+
 ```sh
 uv run quant signals                          # open signals
 uv run quant buy AAPL 10 187.50 --signal 12   # record that you bought. This places no order
@@ -98,7 +104,7 @@ Each run writes a folder in `data/reports/` with `report.html` (open it in a bro
 
 ## Write a rule
 
-Copy `strategies/us-trend-12m.yaml` and change it. The factors and limits are in [section 2.5 of the design](docs/quant-service-design.md#25-rule-engine-and-factors). A rule outside the limits is refused with a list of what to fix. Trading costs, the loss limit, the training periods and the pass marks are in `config.yaml`.
+Copy `strategies/us-trend-12m.yaml` and change it. The factors and limits are in [section 2.5 of the design](docs/quant-service-design.md#25-rule-engine-and-factors). A rule outside the limits is refused with a list of what to fix. Trading costs, the loss limit, the training periods, the pass marks and the limits for the AI agents are in `config.yaml`.
 
 ## Use the paid data
 
@@ -112,7 +118,7 @@ Code follows the [coding standards](CODING_STANDARDS.md).
 
 ```sh
 uv run ruff check .                # code checks
-uv run pytest                      # all tests, without internet
+uv run pytest                      # all tests, without internet, about 2.5 minutes
 uv run pytest tests/unit           # one part at a time, about 15 seconds
 uv run pytest tests/integration    # parts working together, about 100 seconds
 uv run pytest -m live              # checks the real Sharadar sample, needs internet
@@ -133,7 +139,8 @@ The tests use made-up companies and never touch your database.
 | `quant_service/portfolio` | Your trades, holdings and decisions |
 | `quant_service/notifier` | Emails |
 | `quant_service/jobs` | The daily service and its schedule, and practice |
-| `quant_service/api` | HTTP API |
+| `quant_service/api` | HTTP API, login and who may do what |
+| `quant_service/advice` | What the AI agents hand in, what they cost, and the facts they get |
 | `quant_service/db` | Database tables |
 | `deploy/` | Files that start the service by itself |
 | `data/` | The database, reports and backups. Not in git |

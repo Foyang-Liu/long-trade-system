@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     for name, run, text in (("run", _run, "start the daily service: scans, emails, checks and the web pages"),
                             ("serve", _serve, "start only the web pages and the API")):
         add(name, run, text).add_argument("--port", type=int, default=8321)
+    add("keys", _create_keys, "make the keys for the web pages and the AI agents, if there are none yet")
     add("daily", _daily, "download, scan and send now, if that was not done yet")
     add("update", _update, "only download new market data")
     add("status", _status, "show whether everything works")
@@ -119,7 +120,17 @@ def _serve(config: Config, args: argparse.Namespace) -> None:
 
     from quant_service.api.app import create_app
     print(f"Status page: http://localhost:{args.port}/status", flush=True)
+    if config.keys.owner is None:
+        print("You cannot log in to the web pages yet. Stop this, run 'quant keys', and start again.", flush=True)
     uvicorn.run(create_app(config), host="127.0.0.1", port=args.port, log_level="warning")
+
+
+def _create_keys(config: Config, args: argparse.Namespace) -> None:
+    from quant_service.config import create_keys
+    created = create_keys(Path.cwd())
+    print(f"New in the file .env: {' and '.join(created)}. If the service is running, start it again" if created
+          else "Your keys are already in the file .env. For new ones, empty them there first")
+    print("To log in, open http://localhost:8321/login and paste the value of OWNER_KEY")
 
 
 def _tools(config: Config) -> "Tools":

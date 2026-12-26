@@ -4,11 +4,10 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from clients import owner
 from conftest import TREND_RULE
 from fake_sharadar import NOW
-from fastapi.testclient import TestClient
 
-from quant_service.api.app import create_app
 from quant_service.config import PassMarks
 from quant_service.registry import experiments, store
 from quant_service.registry.experiments import submit_version, train_version
@@ -132,7 +131,7 @@ def test_practice_on_the_sample_changes_nothing(conn, market):
     page = outcome.report.read_text()
     assert f"on the unseen years {outcome.unseen_period}:" in page and "on the reserved years 2024-01-02 to 2024-07-01:" in page
     assert outcome.unseen_period.endswith("to 2023-09-29") and "Rule, whole period" in page and "Rule, per year" not in page
-    shown = TestClient(create_app(sample), base_url="http://localhost").get(f"/strategies/{NAME}").text
+    shown = owner(sample).get(f"/strategies/{NAME}").text
     assert outcome.unseen_period in shown and "2024-01-02 to 2024-07-01" in shown
     submit_version(conn, sample, NAME, NOW + timedelta(minutes=1))  # Practice can be repeated.
     assert store.newest_checks(conn, outcome.version["id"]) == outcome.checks
@@ -144,7 +143,7 @@ def test_practice_on_the_sample_changes_nothing(conn, market):
 
 
 def test_pages_and_api(conn, market):
-    client = TestClient(create_app(market), base_url="http://localhost")
+    client = owner(market)
     assert "No strategies yet" in client.get("/strategies").text
     outcome = train_version(conn, market, TREND_RULE, NOW)
     assert NAME in client.get("/strategies").text

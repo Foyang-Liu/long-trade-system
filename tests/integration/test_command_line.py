@@ -12,6 +12,8 @@ import pytest
 from fake_sharadar import FakeSharadar
 
 PROJECT = Path(__file__).parents[2]
+OWNER_KEY = "owner-key-only-for-the-tests-0000000"
+OWNER = {"Authorization": f"Bearer {OWNER_KEY}"}
 
 
 @pytest.fixture
@@ -55,8 +57,10 @@ sys.argv[0] = "quant"
 cli.main()
 """)
     environment = {**os.environ, "PYTHONPATH": str(PROJECT), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
-    for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL"):
+    for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL",
+                 "TRADER_KEY"):
         environment.pop(name, None)
+    environment["OWNER_KEY"] = OWNER_KEY
 
     def call(*arguments, background=False):
         command = [sys.executable, str(starter), *arguments]
@@ -91,7 +95,7 @@ def test_the_status_page_is_served(quant):
     try:
         for _ in range(100):
             try:
-                answer = httpx.get("http://127.0.0.1:18321/status", trust_env=False)
+                answer = httpx.get("http://127.0.0.1:18321/status", trust_env=False, headers=OWNER)
                 break
             except httpx.ConnectError:
                 time.sleep(0.1)
@@ -142,7 +146,7 @@ def test_the_daily_service_runs_and_only_once(quant):
     try:
         for _ in range(200):
             try:
-                if httpx.get("http://127.0.0.1:18322/v1/data/status", trust_env=False).json()["runs"][0]["status"] == "ok":
+                if httpx.get("http://127.0.0.1:18322/v1/data/status", trust_env=False, headers=OWNER).json()["runs"][0]["status"] == "ok":
                     break
             except (httpx.ConnectError, IndexError):
                 pass

@@ -1,5 +1,6 @@
 """Settings from config.yaml, secrets from .env."""
 import os
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,8 @@ class Config:
     trial: "TrialMarks"
     signals: "SignalSettings"
     service: "ServiceSettings"
+    agents: "AgentSettings"
+    keys: "Keys"
     email: "EmailSettings | None" = None   # None: not set up yet.
     watcher: "WatcherSettings | None" = None
     is_practice: bool = False              # Uses the copy made by `quant practice`.
@@ -91,6 +94,21 @@ class ServiceSettings:
 
 
 @dataclass(frozen=True)
+class AgentSettings:
+    """Limits that the service enforces for the AI agents (agent design, section 7)."""
+    monthly_budget_usd: float
+    review_budget_usd: float
+    run_minutes: int
+
+
+@dataclass(frozen=True)
+class Keys:
+    """Who may call the API. None: not set up yet, so nobody gets in with that role."""
+    owner: str | None = field(default=None, repr=False)
+    trader: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
 class EmailSettings:
     host: str
     port: int
@@ -128,6 +146,33 @@ def _watcher(env: Mapping[str, str]) -> WatcherSettings | None:
     return WatcherSettings(alive, daily) if alive or daily else None
 
 
+KEY_NAMES = ("OWNER_KEY", "TRADER_KEY")
+SHORTEST_KEY = 32  # Characters. The ones made by create_keys have 43.
+
+
+def _keys(env: Mapping[str, str]) -> Keys:
+    keys = [env.get(name) or None for name in KEY_NAMES]
+    known = [key for key in keys if key]
+    if any(len(key) < SHORTEST_KEY for key in known) or len(set(known)) < len(known):
+        raise SystemExit(f".env: {' and '.join(KEY_NAMES)} must differ and have at least {SHORTEST_KEY} characters. "
+                         "Empty them and run: quant keys")
+    return Keys(*keys)
+
+
+def create_keys(root: Path) -> list[str]:
+    """Put a random key in .env for each role that has none. Returns the names of the new ones."""
+    path = root / ".env"
+    known = _read_env_file(path)
+    missing = [name for name in KEY_NAMES if not known.get(name)]
+    if missing:
+        kept = [line for line in (path.read_text().splitlines() if path.exists() else [])
+                if line.split("=", 1)[0].strip() not in missing]
+        path.touch(mode=0o600)
+        path.chmod(0o600)  # Only you may read it.
+        path.write_text("\n".join([*kept, *(f"{name}={secrets.token_urlsafe(32)}" for name in missing)]) + "\n")
+    return missing
+
+
 def _read_env_file(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
@@ -163,6 +208,8 @@ def load_config(root: Path | None = None) -> Config:
         trial=TrialMarks(**raw["trial"]),
         signals=SignalSettings(**raw["signals"]),
         service=ServiceSettings(**raw["service"]),
+        agents=AgentSettings(**raw["agents"]),
+        keys=_keys(env),
         email=_email(env),
         watcher=_watcher(env),
     )

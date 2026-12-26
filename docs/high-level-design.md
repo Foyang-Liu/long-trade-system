@@ -2,7 +2,7 @@
 
 Status: draft for review, 2026-12-25
 
-Detailed designs: [quant trading service](quant-service-design.md)
+Detailed designs: [quant trading service](quant-service-design.md), [AI agents](agents-design.md)
 
 ## 1. Summary
 

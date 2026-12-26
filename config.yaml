@@ -60,3 +60,9 @@ service:
   retry_data_times: 6           # then the day's scan is skipped
   crash_tries: 3
   keep_backups_days: 30
+
+# Limits for the AI agents. The service refuses a run that could go over the month's budget.
+agents:
+  monthly_budget_usd: 40
+  review_budget_usd: 3          # the most one review may cost
+  run_minutes: 15               # a run without a result after this counts as failed

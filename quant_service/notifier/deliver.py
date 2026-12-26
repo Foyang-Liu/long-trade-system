@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from quant_service.notifier.events import EventType
 from quant_service.notifier.mailer import Mailer, send_email
 from quant_service.notifier.texts import signals_email, status_email
+from quant_service.roles import Role
 from quant_service.scanner.signals import get_signal
 
 KEEP_TRYING = timedelta(hours=24)
@@ -19,7 +20,8 @@ def deliver(conn: sqlite3.Connection, mailer: Mailer | None, now: datetime) -> i
                      ((now - KEEP_TRYING).isoformat(),))
     if mailer is None:
         return 0
-    due = conn.execute("SELECT * FROM events WHERE status = 'pending' AND next_try_at <= ? ORDER BY id", (now.isoformat(),)).fetchall()
+    due = conn.execute("SELECT * FROM events WHERE recipient = ? AND status = 'pending' AND next_try_at <= ? ORDER BY id",
+                       (Role.OWNER, now.isoformat())).fetchall()
     by_day: dict[str, list[tuple[sqlite3.Row, dict]]] = {}
     sent = 0
     for event in due:

@@ -1,8 +1,4 @@
-"""The HTTP API and the status page. Reads only: nothing here can change data.
-
-Callers do not need a token yet, because only you use this version, on your own machine.
-Tokens and roles arrive together with the first agent.
-"""
+"""The HTTP API and the web pages. Who may use which address is in access.py."""
 import json
 import math
 import sqlite3
@@ -10,15 +6,23 @@ from collections.abc import AsyncIterator
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from quant_service.calendar import NEW_YORK
+from quant_service.advice import Refused, ReviewInvalid
+from quant_service.advice.briefing import concentration, signal_briefing, stock_summary
+from quant_service.advice.reviews import Review, all_reviews, save_review
+from quant_service.advice.runs import NewRun, RunResult, finish_run, list_runs, start_run
+from quant_service.api.access import COOKIE, COOKIE_SECONDS, LoginNeeded, check_access, login_cookie, own_page, same
+from quant_service.api.login import login_page
+from quant_service.calendar import NEW_YORK, latest_trading_day
 from quant_service.config import Config
 from quant_service.data_view import DataView
 from quant_service.db import connect
@@ -26,10 +30,11 @@ from quant_service.jobs.queue import get_job
 from quant_service.monitor import pages
 from quant_service.monitor.alerts import list_alerts
 from quant_service.monitor.checks import overall, run_checks
-from quant_service.notifier.events import list_events
+from quant_service.notifier.events import confirm_event, list_events
+from quant_service.portfolio import PortfolioError
 from quant_service.portfolio import pages as portfolio_pages
-from quant_service.portfolio.journal import journal
-from quant_service.portfolio.trades import list_trades
+from quant_service.portfolio.journal import NewDecision, journal, skip_signal
+from quant_service.portfolio.trades import NewTrade, list_trades, save_trade, void_trade
 from quant_service.portfolio.value import portfolio
 from quant_service.registry import pages as strategy_pages
 from quant_service.registry import store
@@ -44,7 +49,10 @@ PRACTICE_NOTE = '<div class="card" style="margin:0 0 20px"><b>Practice copy.</b>
 
 
 def create_app(config: Config) -> FastAPI:
-    app = FastAPI(title="Quant trading service")
+    def access(request: Request) -> None:
+        check_access(config.keys, request)
+
+    app = FastAPI(title="Quant trading service", dependencies=[Depends(access)], openapi_url=None)  # The schema would need no key.
     # Refuses requests from other websites that try to reach this machine.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
@@ -54,16 +62,29 @@ def create_app(config: Config) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def problem(request: Request, error: StarletteHTTPException) -> Response:
-        """One shape for all API errors (service design, section 5.4)."""
         if not request.url.path.startswith("/v1"):
             return await http_exception_handler(request, error)
-        code = "NOT_FOUND" if error.status_code == 404 else "NOT_ALLOWED"
-        return JSONResponse({"error": {"code": code, "message": error.detail, "field": None}}, error.status_code)
+        code = {401: "KEY_NEEDED", 404: "NOT_FOUND"}.get(error.status_code, "NOT_ALLOWED")
+        return api_error(error.status_code, code, error.detail)
+
+    @app.exception_handler(Refused)
+    async def refused(request: Request, error: Refused) -> Response:
+        return api_error(409, error.code, str(error))
+
+    @app.exception_handler(ReviewInvalid)
+    @app.exception_handler(PortfolioError)
+    async def does_not_fit(request: Request, error: Exception) -> Response:
+        return api_error(422, "REQUEST_INVALID", str(error))
+
+    @app.exception_handler(LoginNeeded)
+    async def login_needed(request: Request, error: LoginNeeded) -> Response:
+        wanted = f"{request.url.path}?{request.url.query}" if request.url.query else request.url.path
+        return RedirectResponse(f"/login?{urlencode({'next': wanted if request.method == 'GET' else '/signals'})}", 303)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, error: RequestValidationError) -> Response:
         first = error.errors()[0]
-        return JSONResponse({"error": {"code": "REQUEST_INVALID", "message": first["msg"], "field": str(first["loc"][-1])}}, 422)
+        return api_error(422, "REQUEST_INVALID", first["msg"], str(first["loc"][-1]))
 
     async def database() -> AsyncIterator[sqlite3.Connection]:
         conn = connect(config.database)
@@ -77,6 +98,20 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/v1/health")
     def health() -> dict:
         return {"status": "ok"}
+
+    @app.get("/login", response_class=Page)
+    async def login(next: str = "/status") -> str:
+        return login_page(own_page(next), has_keys=config.keys.owner is not None)
+
+    @app.post("/login", response_class=Page)
+    async def log_in(request: Request) -> Response:
+        sent = await form(request)
+        target = own_page(sent.get("next", "/status"))
+        if config.keys.owner is None or not same(sent.get("key", ""), config.keys.owner):
+            return Page(login_page(target, has_keys=config.keys.owner is not None, wrong=True), 403)
+        answer = RedirectResponse(target, 303)
+        answer.set_cookie(COOKIE, login_cookie(config.keys.owner), COOKIE_SECONDS, httponly=True, samesite="lax")
+        return answer
 
     @app.get("/status", response_class=Page)
     async def status(conn: Conn) -> str:
@@ -124,6 +159,11 @@ def create_app(config: Config) -> FastAPI:
         row = conn.execute("SELECT * FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
         return {**dict(row), "factors": {name: value if math.isfinite(value) else None for name, value in newest.items()}}
 
+    @app.get("/v1/instruments/{instrument_id}/summary")
+    async def summary(conn: Conn, instrument_id: int, as_of: date | None = None) -> dict:
+        existing(conn, instrument_id)
+        return stock_summary(conn, instrument_id, as_of or datetime.now(NEW_YORK).date())
+
     @app.get("/v1/instruments/{instrument_id}/prices")
     async def prices(conn: Conn, instrument_id: int, as_of: date | None = None, days: int = 252) -> list[dict]:
         ids = existing(conn, instrument_id)
@@ -146,9 +186,36 @@ def create_app(config: Config) -> FastAPI:
         return strategy_pages.strategy_page(row, versions, models)
 
     @app.get("/signals", response_class=Page)
-    async def signals_page(conn: Conn) -> str:
+    async def signals_page(conn: Conn, saved: int | None = None, skipped: int | None = None) -> str:
+        note = f"Trade {saved} is saved. If it is wrong, run: uv run quant void {saved}" if saved else f"Signal {skipped} is skipped." if skipped else ""
+        return show_signals(conn, note)
+
+    def show_signals(conn: sqlite3.Connection, note: str = "", rejected: portfolio_pages.Rejected | None = None) -> str:
         decisions = {row["signal_id"]: row for row in journal(conn) if row["decision"]}
-        return portfolio_pages.signals_page(list_signals(conn), decisions)
+        usual = {"traded_on": latest_trading_day(datetime.now(NEW_YORK).date()).isoformat(), "fee": f"{config.backtest.broker_fee_usd:g}"}
+        return portfolio_pages.signals_page(list_signals(conn), decisions, all_reviews(conn), usual, note, rejected)
+
+    @app.post("/signals/{signal_id}/trade", response_class=Page)
+    async def trade_from_page(conn: Conn, request: Request, signal_id: int) -> Response:
+        signal, sent = found_or_404(get_signal(conn, signal_id), "signal"), await form(request)
+        try:
+            undecided(signal)
+            trade = NewTrade.model_validate({**{k: v for k, v in sent.items() if v.strip()}, "symbol": signal["symbol"],
+                                             "side": signal["action"], "signal_id": signal_id})
+            number = save_trade(conn, trade, config.backtest.broker_fee_usd, datetime.now(UTC))
+        except (ValidationError, PortfolioError) as error:
+            return Page(show_signals(conn, rejected=portfolio_pages.Rejected(signal_id, portfolio_pages.explain(error), sent)), 422)
+        return RedirectResponse(f"/signals?saved={number}", 303)
+
+    @app.post("/signals/{signal_id}/skip", response_class=Page)
+    async def skip_from_page(conn: Conn, request: Request, signal_id: int) -> Response:
+        signal, sent = found_or_404(get_signal(conn, signal_id), "signal"), await form(request)
+        try:
+            undecided(signal)
+            skip_signal(conn, signal_id, NewDecision.model_validate({**sent, "decision": "skip"}).reasons, datetime.now(UTC))
+        except (ValidationError, PortfolioError) as error:
+            return Page(show_signals(conn, rejected=portfolio_pages.Rejected(signal_id, portfolio_pages.explain(error), sent)), 422)
+        return RedirectResponse(f"/signals?skipped={signal_id}", 303)
 
     @app.get("/portfolio", response_class=Page)
     async def portfolio_page(conn: Conn) -> str:
@@ -217,6 +284,35 @@ def create_app(config: Config) -> FastAPI:
     async def signal(conn: Conn, signal_id: int) -> dict:
         return found_or_404(get_signal(conn, signal_id), "signal")
 
+    @app.get("/v1/signals/{signal_id}/briefing")
+    async def briefing(conn: Conn, signal_id: int) -> dict:
+        return signal_briefing(conn, found_or_404(get_signal(conn, signal_id), "signal"), datetime.now(UTC))
+
+    @app.post("/v1/signals/{signal_id}/review", status_code=201)
+    async def review_signal(conn: Conn, signal_id: int, review: Review) -> dict:
+        signal, now = found_or_404(get_signal(conn, signal_id), "signal"), datetime.now(UTC)
+        too_much = concentration(conn, signal["instrument_id"], now.astimezone(NEW_YORK).date())["too_concentrated"]
+        return save_review(conn, signal, review, too_much, now)
+
+    @app.post("/v1/signals/{signal_id}/decision", status_code=201)
+    async def decide(conn: Conn, signal_id: int, decision: NewDecision) -> dict:
+        """Only to skip. Buying or selling is decided by recording the trade."""
+        found_or_404(get_signal(conn, signal_id), "signal")
+        skip_signal(conn, signal_id, decision.reasons, datetime.now(UTC))
+        return get_signal(conn, signal_id)
+
+    @app.post("/v1/agent-runs", status_code=201)
+    async def new_run(conn: Conn, request: Request, run: NewRun) -> dict:
+        return start_run(conn, request.state.role, run, datetime.now(UTC), config.agents)
+
+    @app.post("/v1/agent-runs/{run_id}/finish")
+    async def end_run(conn: Conn, request: Request, run_id: int, result: RunResult) -> dict:
+        return finish_run(conn, request.state.role, run_id, result, datetime.now(UTC))
+
+    @app.get("/v1/agent-runs")
+    async def runs(conn: Conn) -> list[dict]:
+        return list_runs(conn)
+
     @app.get("/v1/portfolio")
     async def holdings(conn: Conn) -> dict:
         return asdict(portfolio(conn, datetime.now(NEW_YORK).date()))
@@ -224,6 +320,15 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/v1/trades")
     async def trades(conn: Conn) -> list[dict]:
         return [dict(row) for row in list_trades(conn)]
+
+    @app.post("/v1/trades", status_code=201)
+    async def record(conn: Conn, trade: NewTrade) -> dict:
+        return {"id": save_trade(conn, trade, config.backtest.broker_fee_usd, datetime.now(UTC))}
+
+    @app.post("/v1/trades/{trade_id}/void")
+    async def void(conn: Conn, trade_id: int) -> dict:
+        void_trade(conn, trade_id, datetime.now(UTC))
+        return {"id": trade_id}
 
     @app.get("/v1/journal")
     async def signals_and_decisions(conn: Conn) -> list[dict]:
@@ -234,8 +339,13 @@ def create_app(config: Config) -> FastAPI:
         return dict(found_or_404(get_job(conn, job_id), "job"))
 
     @app.get("/v1/events")
-    async def events(conn: Conn, status: str | None = None) -> list[dict]:
-        return [{**dict(row), "payload": json.loads(row["payload"])} for row in list_events(conn, status)]
+    async def events(conn: Conn, request: Request, status: str | None = None) -> list[dict]:
+        """Only your own."""
+        return list_events(conn, request.state.role, status)
+
+    @app.post("/v1/events/{event_id}/confirm")
+    async def confirm(conn: Conn, request: Request, event_id: int) -> dict:
+        return found_or_404(confirm_event(conn, request.state.role, event_id), "event")
 
     @app.get("/v1/monitor/checks")
     async def monitor_checks(conn: Conn) -> list[dict]:
@@ -253,6 +363,23 @@ def create_app(config: Config) -> FastAPI:
         return [dict(row) for row in list_alerts(conn)]
 
     return app
+
+
+def api_error(status: int, code: str, message: str, field: str | None = None) -> JSONResponse:
+    """One shape for all API errors (service design, section 5.4)."""
+    return JSONResponse({"error": {"code": code, "message": message, "field": field}}, status)
+
+
+async def form(request: Request) -> dict[str, str]:
+    """The fields of a form on one of our own pages."""
+    return dict(parse_qsl((await request.body()).decode(errors="replace"), keep_blank_values=True))
+
+
+def undecided(signal: dict) -> None:
+    """Stops a double click from saving a trade twice."""
+    if signal["status"] == "decided":
+        raise PortfolioError(f"You already decided on signal {signal['id']}. To add another trade, run: "
+                             f"uv run quant {signal['action']} {signal['symbol']} SHARES PRICE --signal {signal['id']}")
 
 
 def found_or_404[T](found: T | None, what: str) -> T:

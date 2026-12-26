@@ -23,7 +23,7 @@ from quant_service.rules.spec import Rule
 from quant_service.scanner.scan import scan
 
 # Everything that belongs to you or to the real service, children first.
-EMPTIED = ("decisions", "trades", "signals", "instrument_preferences", "scans", "model_positions", "model_buys", "model_values",
+EMPTIED = ("trader_reviews", "agent_runs", "decisions", "trades", "signals", "instrument_preferences", "scans", "model_positions", "model_buys", "model_values",
            "jobs", "events", "emails", "service_runs", "check_status", "check_history", "alerts",
            "check_results", "experiment_trials", "experiments", "strategy_status_history", "strategy_versions", "strategies")
 

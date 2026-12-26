@@ -16,6 +16,7 @@ from quant_service.monitor.service_runs import last_service_run, restarts_since
 from quant_service.notifier.events import EventType
 from quant_service.notifier.mailer import failing_since
 from quant_service.portfolio.trades import books
+from quant_service.roles import Role
 
 GOOD_COVERAGE = 0.99  # Below this, but above quality.min_coverage, the run counts with a warning.
 SCAN_LATE, SCAN_MISSING = time(7), time(9)  # New York time, on the morning after the trading day.
@@ -183,7 +184,8 @@ def _signals(conn: sqlite3.Connection, now: datetime) -> Check:
     """Only signals that you can still act on. After 24 hours the service stops trying to send one."""
     waiting, oldest = conn.execute(
         "SELECT COUNT(*), MIN(e.created_at) FROM events e JOIN signals s ON s.id = json_extract(e.payload, '$.signal_id') "
-        "WHERE e.type = ? AND e.status != 'confirmed' AND s.status = 'new'", (EventType.SIGNAL_CREATED,)).fetchone()
+        "WHERE e.type = ? AND e.recipient = ? AND e.status != 'confirmed' AND s.status = 'new'",
+        (EventType.SIGNAL_CREATED, Role.OWNER)).fetchone()
     if not waiting:
         return Check(Name.SIGNALS, Level.OK, "Nothing is waiting")
     age = now - datetime.fromisoformat(oldest)

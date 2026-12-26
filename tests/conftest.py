@@ -10,8 +10,10 @@ from fake_sharadar import NOW, FakeSharadar, company, price, report
 
 from quant_service.calendar import trading_days
 from quant_service.config import (
+    AgentSettings,
     BacktestSettings,
     Config,
+    Keys,
     PassMarks,
     ServiceSettings,
     SignalSettings,
@@ -49,7 +51,9 @@ def config(tmp_path: Path) -> Config:
                   trial=TrialMarks(months_on_paper=6, positions_held_3_months=10, range_confidence=0.95,
                                    worst_fall_compared_with_backtest=1.5, months_behind_index=24),
                   signals=SignalSettings(expire_after_trading_days=10, reminder_months=1),
-                  service=ServiceSettings(retry_data_minutes=30, retry_data_times=6, crash_tries=3, keep_backups_days=30))
+                  service=ServiceSettings(retry_data_minutes=30, retry_data_times=6, crash_tries=3, keep_backups_days=30),
+                  agents=AgentSettings(monthly_budget_usd=40, review_budget_usd=3, run_minutes=15),
+                  keys=Keys(owner="owner-key-only-for-the-tests-0000000", trader="trader-key-only-for-the-tests-000000"))
 
 
 @pytest.fixture

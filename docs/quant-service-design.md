@@ -1,8 +1,8 @@
 # Quant trading service: detailed design
 
-Status: approved 2026-12-25. Steps 1 to 3 are built. Parent document: [high-level design](high-level-design.md).
+Status: approved 2026-12-25. Steps 1 to 4 are built, and the changes for the AI agents from step A1 of the [agent design](agents-design.md). Parent document: [high-level design](high-level-design.md).
 
-This document covers the quant trading service only. The two AI agents get their own design later; here they appear only as callers of this service. **Scope: US stocks only.** Hong Kong is postponed. Tables keep a `market` column so it can be added later without a redesign, but nothing else is built for it now.
+This document covers the quant trading service only. The two AI agents have [their own design](agents-design.md), which wins where the two differ; here they appear only as callers of this service. **Scope: US stocks only.** Hong Kong is postponed. Tables keep a `market` column so it can be added later without a redesign, but nothing else is built for it now.
 
 Where the examples differ from section 7 of the high-level design, this document is the newer version.
 
@@ -40,7 +40,7 @@ The portfolio and journal is a separate box in the high-level design. It lives i
 
 ### 2.1 API
 
-An HTTP API that listens only on the local machine (`127.0.0.1`). Each caller has its own token and role:
+An HTTP API that listens only on the local machine (`127.0.0.1`). Each caller has its own key and role. Programs send it with each request, and you log in once per browser. What each role may do is in section 5 of the [agent design](agents-design.md); this table is the first plan:
 
 | Role | May do | May not do |
 |---|---|---|
@@ -323,7 +323,7 @@ The Researcher can train and revise drafts many times, but every variation is co
 3. You report the trade, and it is saved with `signal_id = 812`.
 4. From then on, the scanner applies that strategy's sell rules to your holding.
 
-How you report it (an email reply or a small form) belongs to the agent design. Either way, the trade is saved with your own token after you confirm it, so the Trader cannot record a trade you did not make.
+You report it with the form on the signals page or on the command line. The trade is saved with your own key, so the Trader cannot record a trade you did not make.
 
 ## 4. Database tables
 
@@ -500,7 +500,7 @@ Unique on `version_id`, `instrument_id`, `date`, `action` and `reason`, with an 
 | `version_id`, `date` | integer, date, PK | |
 | `value`, `cash`, `index_value` | real | Index fund value on the same scale |
 
-**`decisions`**: the Trader's journal.
+**`decisions`**: what you decided. The Trader's advice is in `trader_reviews`, see section 6.3 of the [agent design](agents-design.md).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -552,7 +552,7 @@ There is no table for settings. The loss limit, fees and pass marks are in `conf
 
 ## 5. API endpoints
 
-Today the API only reads. Everything that changes data (POST, PUT, DELETE), `/settings` and `/journal/summary` come with the agents and their tokens. Until then you use the command line, see the README. Web pages: `/status`, `/signals`, `/portfolio`, `/strategies` and `/stock`.
+Built today: everything that reads, except `/settings` and `/journal/summary`, and recording trades and decisions. The endpoints for the agents, and who may call what, are in section 6.1 of the [agent design](agents-design.md), which replaces the last column of these tables: today, everything not listed there is for you alone. The other changes (POST, PUT, DELETE) are on the command line, see the README. Web pages: `/login`, `/status`, `/signals`, `/portfolio`, `/strategies` and `/stock`.
 
 All API paths start with `/v1`, which the tables leave out. Web pages such as `/status` do not have it. R, T and O show who may call: Researcher, Trader, Owner.
 
@@ -580,7 +580,7 @@ All API paths start with `/v1`, which the tables leave out. Web pages such as `/
 |---|---|---|
 | `GET /signals` | List, filter by status and date | T O |
 | `GET /signals/{id}` | One signal with facts and strategy | T O |
-| `POST /signals/{id}/decision` | Record buy, sell or skip with reasons | T O |
+| `POST /signals/{id}/decision` | Skip, with a reason. Buying or selling is recorded as a trade | O |
 | `GET /portfolio` | Holdings, value and gain in US dollars, age, earliest normal sell date | T O |
 | `GET /trades` | Trade history | T O |
 | `POST /trades` | Record a trade | O |
@@ -659,7 +659,7 @@ Errors always have the same shape:
 
 | Status | Meaning |
 |---|---|
-| 401, 403 | Unknown caller, or not allowed |
+| 401, 403 | Unknown caller, or not allowed for this key |
 | 404 | Not found |
 | 409 | Not allowed in the current status, such as submitting a version twice |
 | 422 | Rule or request is invalid |
@@ -683,7 +683,8 @@ Errors always have the same shape:
 long-trade-system/
   docs/
   quant_service/
-    api/            routes, tokens and roles
+    api/            routes, keys and roles
+    advice/         the agents' reviews, runs and briefings
     jobs/           the daily service: schedule, worker, practice
     ingestion/      provider adapters, quality checks
     data_view/      point-in-time reads
@@ -702,7 +703,7 @@ long-trade-system/
   data/             database, reports, backups (not in git)
   deploy/           starts the service by itself on a Mac or Linux
   config.yaml       fees, limits (no secrets)
-  .env              provider key, email password and tokens (not in git)
+  .env              provider key, email password and keys (not in git)
 ```
 
 ## 8. When something goes wrong
@@ -740,7 +741,7 @@ Every build step comes with unit tests and integration tests. They use made-up c
 | 3 | Trainer, registry, pass checks | A rule passing or failing with reasons |
 | 4 | Scanner, model portfolio, notifier, portfolio, alert emails and outside watcher | Daily paper signals, and an email when you switch the service off |
 
-The API grows with each step. Until the first agent exists, it only reads data, accepts calls from the same machine only, and needs no tokens. **Practice.** On the free sample no strategy can really reach its paper trial. `quant practice` plays the last weeks day by day on a copy of the database, as if it had, and writes the emails to files. Your own data does not change.
+The API grows with each step. It accepts calls from the same machine only, and since step A1 every caller needs a key. **Practice.** On the free sample no strategy can really reach its paper trial. `quant practice` plays the last weeks day by day on a copy of the database, as if it had, and writes the emails to files. Your own data does not change.
 
 Phase 1 of the high-level plan covers steps 1 and 2, and phase 2 covers steps 3 and 4. Until the Trader agent exists, the notifier emails plain alerts directly to you.
 

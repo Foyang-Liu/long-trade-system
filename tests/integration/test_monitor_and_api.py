@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import pytest
+from clients import owner
 from fake_sharadar import NOW
 from fastapi.testclient import TestClient
 
@@ -12,7 +13,7 @@ from quant_service.monitor.checks import run_checks
 
 @pytest.fixture
 def client(config) -> TestClient:
-    return TestClient(create_app(config), base_url="http://localhost")
+    return owner(config)
 
 
 def states(conn, config, now=NOW):

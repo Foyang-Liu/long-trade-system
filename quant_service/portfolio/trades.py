@@ -3,6 +3,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from pydantic import BaseModel, ConfigDict
+
 from quant_service.calendar import NEW_YORK, is_trading_day
 from quant_service.data_view import DataView
 from quant_service.db.queries import find_instrument
@@ -30,6 +32,23 @@ class Books:
     realized_gain: float  # From everything sold so far, after fees.
 
 
+class NewTrade(BaseModel):
+    """From the API or the signals page."""
+    model_config = ConfigDict(extra="forbid")
+    symbol: str
+    side: Side
+    shares: float
+    price: float
+    fee: float | None = None       # None: the usual broker fee.
+    traded_on: date | None = None  # None: today in New York.
+    signal_id: int | None = None
+
+
+def save_trade(conn: sqlite3.Connection, trade: NewTrade, usual_fee: float, now: datetime) -> int:
+    return record_trade(conn, trade.symbol, trade.side, trade.shares, trade.price, usual_fee if trade.fee is None else trade.fee,
+                        now, trade.traded_on, trade.signal_id)
+
+
 def record_trade(conn: sqlite3.Connection, symbol: str, side: Side, shares: float, price: float, fees: float,
                  now: datetime, traded_on: date | None = None, signal_id: int | None = None) -> int:
     """Save one trade. Returns its number."""
@@ -40,7 +59,7 @@ def record_trade(conn: sqlite3.Connection, symbol: str, side: Side, shares: floa
     if day > today:
         raise PortfolioError(f"{day} is in the future")
     if not is_trading_day(day):
-        raise PortfolioError(f"The US market was closed on {day}. Give the day of the trade with --date YYYY-MM-DD")
+        raise PortfolioError(f"The US market was closed on {day}. Correct the date. On the command line, add --date YYYY-MM-DD")
     instrument = find_instrument(conn, symbol)
     if instrument is None:
         raise PortfolioError(f"No stock with symbol {symbol.upper()} is stored, so it could not be watched for you")

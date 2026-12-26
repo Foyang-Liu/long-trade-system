@@ -9,6 +9,7 @@ import pandas as pd
 from quant_service.calendar import trading_day_after
 from quant_service.config import SignalSettings
 from quant_service.notifier.events import EventType, add_event
+from quant_service.roles import Role
 from quant_service.rules.engine import SellReason, Side, earliest_sale
 
 
@@ -49,14 +50,15 @@ def sell_signal_is_due(conn: sqlite3.Connection, signal: NewSignal, opened_on: d
 
 
 def save_signal(conn: sqlite3.Connection, signal: NewSignal, day: date, now: datetime, settings: SignalSettings) -> int:
-    """Save a signal together with the event that tells you about it. Runs inside the caller's transaction."""
+    """Save a signal together with the events that tell you and the Trader about it. Runs inside the caller's transaction."""
     expires = trading_day_after(day, settings.expire_after_trading_days)
     signal_id = conn.execute(
         "INSERT INTO signals (version_id, instrument_id, date, action, reason, is_trial, facts, expires_on, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (signal.version_id, signal.instrument_id, day.isoformat(), signal.action, signal.reason, signal.is_trial,
          json.dumps(signal.facts), expires.isoformat(), now.isoformat())).lastrowid
-    add_event(conn, EventType.SIGNAL_CREATED, {"signal_id": signal_id}, now)
+    for recipient in (Role.OWNER, Role.TRADER):
+        add_event(conn, EventType.SIGNAL_CREATED, {"signal_id": signal_id}, now, recipient)
     return signal_id
 
 

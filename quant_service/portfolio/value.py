@@ -14,6 +14,7 @@ from quant_service.rules.spec import MIN_HOLDING_MONTHS, Rule
 
 @dataclass(frozen=True)
 class ValuedStock:
+    instrument_id: int
     symbol: str
     shares: float
     average_price: float
@@ -50,7 +51,7 @@ def portfolio(conn: sqlite3.Connection, as_of: date) -> Portfolio:
         version = store.get_version(conn, owned.version_id) if owned.version_id else None
         months = Rule.model_validate_json(version["rule"]).min_holding_months if version else MIN_HOLDING_MONTHS
         stocks.append(ValuedStock(
-            symbol=symbols[owned.instrument_id], shares=owned.shares, average_price=owned.average_price, cost=owned.cost,
+            instrument_id=owned.instrument_id, symbol=symbols[owned.instrument_id], shares=owned.shares, average_price=owned.average_price, cost=owned.cost,
             opened_on=owned.opened_on.isoformat(), price=float(last.close) if last else None, price_date=last.date if last else None,
             value=value, gain=value - owned.cost if value is not None else None,
             strategy=f"{version['strategy_id']} version {version['version']}" if version else None,

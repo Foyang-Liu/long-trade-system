@@ -116,13 +116,15 @@ def test_signals_wait_until_email_works_again(conn, market, tools, inbox):
     put_on(conn, ALWAYS)
     inbox.broken = True
     run_at(conn, market, tools, NOW)
-    waiting = conn.execute("SELECT DISTINCT status, attempts, next_try_at FROM events").fetchall()
+    waiting = conn.execute("SELECT DISTINCT status, attempts, next_try_at FROM events WHERE recipient = 'owner'").fetchall()
     assert [tuple(row) for row in waiting] == [("pending", 1, (NOW + timedelta(minutes=5)).isoformat())]
     inbox.broken = False
     run_at(conn, market, tools, NOW + timedelta(minutes=4))
     assert inbox.emails == []
     run_at(conn, market, tools, NOW + timedelta(minutes=5))
-    assert len(inbox.emails) == 1 and conn.execute("SELECT DISTINCT status FROM events").fetchone()[0] == "confirmed"
+    assert len(inbox.emails) == 1
+    # The Trader's copies wait until the Trader fetches them.
+    assert sorted(tuple(row) for row in conn.execute("SELECT DISTINCT recipient, status FROM events")) == [("owner", "confirmed"), ("trader", "pending")]
 
 
 def test_the_service_stops_trying_after_24_hours(conn, market, tools, inbox):

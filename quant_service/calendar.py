@@ -35,6 +35,11 @@ def latest_complete_day(now: datetime) -> date:
     return date.fromisoformat(days[-1][0])
 
 
+def latest_trading_day(day: date) -> date:
+    """This day, or the last trading day before it."""
+    return date.fromisoformat(trading_days(day - timedelta(days=14), day)[-1][0])
+
+
 def trading_day_after(day: date, count: int) -> date:
     """The trading day that comes `count` trading days after `day`."""
     days = trading_days(day + timedelta(days=1), day + timedelta(days=count * 2 + 10))

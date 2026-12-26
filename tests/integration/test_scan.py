@@ -89,7 +89,8 @@ def test_trial_and_live_signals_are_marked(conn, market):
     assert sorted((s["strategy_id"], s["is_trial"]) for s in list_signals(conn)) == [("live-rule", False)] * 2 + [("test-rule", True)] * 3
     signal = list_signals(conn)[0]
     assert signal["expires_on"] == "2023-06-29" and signal["earliest_normal_sell"] == "2023-09-15"  # 19 June is a holiday.
-    assert conn.execute("SELECT COUNT(*) FROM events WHERE type = 'signal.created'").fetchone()[0] == 5
+    assert [tuple(row) for row in conn.execute("SELECT recipient, COUNT(*) FROM events WHERE type = 'signal.created' GROUP BY recipient")] == [
+        ("owner", 5), ("trader", 5)]
 
 
 def test_a_missed_day_moves_the_model_but_sends_nothing(conn, market):
