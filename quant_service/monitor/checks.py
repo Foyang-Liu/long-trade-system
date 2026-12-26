@@ -1,0 +1,222 @@
+"""Health checks for the status page and the alert emails. See docs/quant-service-design.md, section 2.11."""
+import shutil
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from enum import StrEnum
+from pathlib import Path
+
+from quant_service.calendar import NEW_YORK, latest_complete_day, utc_minute
+from quant_service.config import Config
+from quant_service.db.queries import SOUND_PRICE, last_good_day
+from quant_service.ingestion.sharadar import AccessDenied
+from quant_service.jobs.queue import JobKind, last_job
+from quant_service.monitor.backup import newest_backup
+from quant_service.monitor.service_runs import last_service_run, restarts_since
+from quant_service.notifier.events import EventType
+from quant_service.notifier.mailer import failing_since
+from quant_service.portfolio.trades import books
+from quant_service.roles import Role
+
+GOOD_COVERAGE = 0.99  # Below this, but above quality.min_coverage, the run counts with a warning.
+SCAN_LATE, SCAN_MISSING = time(7), time(9)  # New York time, on the morning after the trading day.
+SILENT = timedelta(minutes=10)  # The service shows a sign of life every minute, unless a job is running.
+LONG_DOWNLOAD = timedelta(hours=3)
+TIME_TO_DOWNLOAD = timedelta(hours=2)  # After the provider's final delivery.
+CRASHES_IN_AN_HOUR = 3
+SIGNAL_LATE, SIGNAL_STUCK = timedelta(hours=1), timedelta(hours=4)
+EMAIL_BROKEN = timedelta(hours=1)
+FAILED_RESEARCH_RUNS = 3
+DISK_FILLING, DISK_FULL = 0.8, 0.9
+BACKUP_LATE_DAYS, BACKUP_OLD_DAYS = 2, 4
+LONG_TRAINING = timedelta(hours=6)
+
+
+class Level(StrEnum):
+    """From good to bad."""
+    OK = "ok"
+    WARNING = "warning"
+    PROBLEM = "problem"
+
+
+class Name(StrEnum):
+    SERVICE = "Daily service"
+    MARKET_DATA = "Market data"
+    DATA_QUALITY = "Data quality"
+    SUBSCRIPTION = "Data subscription"
+    SCAN = "Daily scan"
+    SIGNALS = "Signal delivery"
+    EMAIL = "Email"
+    RESEARCH = "Research"
+    DISK = "Disk space"
+    BACKUP = "Backup"
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    status: Level
+    detail: str
+
+
+def run_checks(conn: sqlite3.Connection, config: Config, now: datetime) -> list[Check]:
+    return [_service(conn, now), _market_data(conn, now), _data_issues(conn), _subscription(conn), _scan(conn, now),
+            _signals(conn, now), _email(conn, config, now), _research(conn, now), _disk(config.database), _backup(conn, config, now)]
+
+
+def overall(checks: list[Check]) -> Level:
+    return max((check.status for check in checks), key=list(Level).index)
+
+
+def _last_run(conn: sqlite3.Connection, finished: bool = False) -> sqlite3.Row | None:
+    """A download that is still running proves nothing yet, so some checks look at the last finished one."""
+    return conn.execute("SELECT * FROM data_runs WHERE status != 'running' OR NOT ? ORDER BY id DESC LIMIT 1", (finished,)).fetchone()
+
+
+def _given_up(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """The newest day that was given up, if no day worked since. The problem lasts until a later day works."""
+    return conn.execute("SELECT * FROM jobs WHERE kind = ? AND status = 'failed' AND id > "
+                        "COALESCE((SELECT MAX(id) FROM jobs WHERE kind = ? AND status = 'done'), 0) ORDER BY id DESC LIMIT 1",
+                        (JobKind.DAILY, JobKind.DAILY)).fetchone()
+
+
+def _market_data(conn: sqlite3.Connection, now: datetime) -> Check:
+    name = Name.MARKET_DATA
+    last, good = _last_run(conn), last_good_day(conn)
+    before = _last_run(conn, finished=True)
+    if _given_up(conn) and before and before["status"] == "failed":
+        return Check(name, Level.PROBLEM, f"Last download failed. {before['error']}")
+    if last is None:
+        return Check(name, Level.PROBLEM, "Nothing downloaded yet. Run: quant update")
+    if last["status"] == "running":
+        long = now - datetime.fromisoformat(last["started_at"]) > LONG_DOWNLOAD
+        return Check(name, Level.WARNING if long else Level.OK, f"Download started at {utc_minute(last['started_at'])} UTC and has not finished")
+    if last["status"] == "failed":
+        job = last_job(conn, JobKind.DAILY)
+        if job and job["status"] == "queued" and job["attempts"]:
+            return Check(name, Level.WARNING, f"{last['error']}. Next try at {job['next_try_at'][11:16]} UTC")
+        return Check(name, Level.PROBLEM, f"Last download failed. {last['error']}")
+    missing = _owned_without_price(conn, good)
+    if missing:
+        return Check(name, Level.PROBLEM, f"No usable price on {good} for stocks you own: {', '.join(missing)}. They were not checked")
+    expected = latest_complete_day(now - TIME_TO_DOWNLOAD).isoformat()
+    if good < expected:
+        return Check(name, Level.WARNING, f"Data ends on {good}, but {expected} is available. Run: quant update")
+    return Check(name, Level.WARNING if last["coverage"] < GOOD_COVERAGE else Level.OK, f"{last['coverage']:.1%} of stocks updated for {good}")
+
+
+def _owned_without_price(conn: sqlite3.Connection, day: str) -> list[str]:
+    """An impossible price counts as none."""
+    owned = [stock.instrument_id for stock in books(conn, date.fromisoformat(day)).owned]
+    return [conn.execute("SELECT symbol FROM instruments WHERE id = ?", (i,)).fetchone()[0] for i in owned
+            if conn.execute(f"SELECT 1 FROM daily_prices WHERE instrument_id = ? AND date = ? AND {SOUND_PRICE}", (i, day)).fetchone() is None]
+
+
+def _data_issues(conn: sqlite3.Connection) -> Check:
+    """Only the newest day needs attention. Older wrong prices are already kept out of every decision."""
+    total, new = conn.execute("SELECT COUNT(*), COUNT(CASE WHEN date = ? THEN 1 END) FROM data_issues WHERE resolved_at IS NULL",
+                              (last_good_day(conn),)).fetchone()
+    older = f"{total - new} older prices are left out of decisions"
+    if new:
+        return Check(Name.DATA_QUALITY, Level.WARNING, f"{new} open issues on the newest day" + (f". {older}" if total > new else ""))
+    return Check(Name.DATA_QUALITY, Level.OK, older if total else "No open issues")
+
+
+def _subscription(conn: sqlite3.Connection) -> Check:
+    last = _last_run(conn, finished=True)
+    name = Name.SUBSCRIPTION
+    if last is None:
+        return Check(name, Level.WARNING, "Not used yet")
+    if last["error_type"] == AccessDenied.__name__:
+        return Check(name, Level.PROBLEM, "Sharadar refused the key or the plan")
+    return Check(name, Level.OK, "Free sample" if last["mode"] == "sample" else "Full-history plan")
+
+
+def _disk(database: Path) -> Check:
+    usage = shutil.disk_usage(database.parent)
+    # Counted from free space: on a Mac, "used" leaves out other parts of the same disk.
+    full = 1 - usage.free / usage.total
+    status = Level.PROBLEM if full > DISK_FULL else Level.WARNING if full > DISK_FILLING else Level.OK
+    return Check(Name.DISK, status, f"{full:.0%} full, {usage.free / 1e9:.0f} GB free")
+
+
+def _service(conn: sqlite3.Connection, now: datetime) -> Check:
+    run = last_service_run(conn)
+    if run is None:
+        return Check(Name.SERVICE, Level.WARNING, "Never started, so nothing happens by itself. Run: quant run")
+    crashes = restarts_since(conn, now - timedelta(hours=1))
+    if crashes >= CRASHES_IN_AN_HOUR:
+        return Check(Name.SERVICE, Level.PROBLEM, f"Restarted {crashes} times in the last hour")
+    if run["stopped_at"]:
+        return Check(Name.SERVICE, Level.WARNING, f"Stopped by hand at {utc_minute(run['stopped_at'])} UTC. Run: quant run")
+    busy = conn.execute("SELECT 1 FROM jobs WHERE status = 'running' AND started_at > ?", ((now - LONG_DOWNLOAD).isoformat(),)).fetchone()
+    if busy is None and datetime.fromisoformat(run["heartbeat_at"]) < now - SILENT:
+        return Check(Name.SERVICE, Level.PROBLEM, f"Not running. Last sign of life at {utc_minute(run['heartbeat_at'])} UTC. Run: quant run")
+    if restarts_since(conn, now - timedelta(days=1)):
+        return Check(Name.SERVICE, Level.WARNING, f"It stopped without warning and started again at {utc_minute(run['started_at'])} UTC")
+    return Check(Name.SERVICE, Level.OK, f"Running since {utc_minute(run['started_at'])} UTC")
+
+
+def _scan(conn: sqlite3.Connection, now: datetime) -> Check:
+    expected, last = latest_complete_day(now), conn.execute("SELECT MAX(date) FROM scans").fetchone()[0]
+    if last and last >= expected.isoformat():
+        return Check(Name.SCAN, Level.OK, f"Finished for {last}")
+    job = last_job(conn, JobKind.DAILY)
+    given_up = _given_up(conn)
+    if given_up:
+        day = given_up["key"].rsplit(":", 1)[1]
+        return Check(Name.SCAN, Level.PROBLEM, f"Gave up on {day} after {given_up['attempts']} tries. {given_up['error']}")
+    if job and ((job["status"], job["attempts"]) in (("queued", 0), ("running", 1))) and (  # The first try.
+            now - datetime.fromisoformat(job["started_at"] or job["created_at"]) < LONG_DOWNLOAD):
+        return Check(Name.SCAN, Level.OK, f"Busy with {expected}")
+    if last is None and job is None:
+        return Check(Name.SCAN, Level.WARNING, "No scan yet. Run: quant daily")
+    morning = expected + timedelta(days=1)
+    detail = f"Not finished for {expected}" + (f". Last scan: {last}" if last else "")
+    if now >= datetime.combine(morning, SCAN_MISSING, NEW_YORK):
+        return Check(Name.SCAN, Level.PROBLEM, detail)
+    if now >= datetime.combine(morning, SCAN_LATE, NEW_YORK):
+        return Check(Name.SCAN, Level.WARNING, detail)
+    return Check(Name.SCAN, Level.OK, f"The scan for {expected} is due tonight" + (f". Last scan: {last}" if last else ""))
+
+
+def _signals(conn: sqlite3.Connection, now: datetime) -> Check:
+    """Only signals that you can still act on. After 24 hours the service stops trying to send one."""
+    waiting, oldest = conn.execute(
+        "SELECT COUNT(*), MIN(e.created_at) FROM events e JOIN signals s ON s.id = json_extract(e.payload, '$.signal_id') "
+        "WHERE e.type = ? AND e.recipient = ? AND e.status != 'confirmed' AND s.status = 'new'",
+        (EventType.SIGNAL_CREATED, Role.OWNER)).fetchone()
+    if not waiting:
+        return Check(Name.SIGNALS, Level.OK, "Nothing is waiting")
+    age = now - datetime.fromisoformat(oldest)
+    status = Level.PROBLEM if age > SIGNAL_STUCK else Level.WARNING if age > SIGNAL_LATE else Level.OK
+    return Check(Name.SIGNALS, status, f"{waiting} signals not emailed yet, the oldest from {utc_minute(oldest)} UTC")
+
+
+def _email(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
+    if config.email is None:
+        return Check(Name.EMAIL, Level.WARNING, "Not set up, so nothing is emailed to you. See .env.example")
+    failing = failing_since(conn)
+    if failing is None:
+        return Check(Name.EMAIL, Level.OK, "Working" if conn.execute("SELECT 1 FROM emails").fetchone() else "Not used yet. Try: quant test-email")
+    since, error = failing
+    status = Level.PROBLEM if now - datetime.fromisoformat(since) >= EMAIL_BROKEN else Level.WARNING
+    return Check(Name.EMAIL, status, f"Failing since {utc_minute(since)} UTC. {error}")
+
+
+def _research(conn: sqlite3.Connection, now: datetime) -> Check:
+    rows = conn.execute("SELECT status, started_at, error FROM experiments ORDER BY id DESC LIMIT ?",
+                        (FAILED_RESEARCH_RUNS,)).fetchall()
+    if len(rows) == FAILED_RESEARCH_RUNS and all(row["status"] == "failed" for row in rows):
+        return Check(Name.RESEARCH, Level.PROBLEM, f"The last {FAILED_RESEARCH_RUNS} runs stopped. {rows[0]['error']}")
+    if rows and rows[0]["status"] == "running" and now - datetime.fromisoformat(rows[0]["started_at"]) > LONG_TRAINING:
+        return Check(Name.RESEARCH, Level.WARNING, f"A run started at {utc_minute(rows[0]['started_at'])} UTC and has not finished")
+    return Check(Name.RESEARCH, Level.OK, "No open runs" if not rows or rows[0]["status"] != "running" else "A run is busy")
+
+
+def _backup(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
+    newest = newest_backup(config.database)
+    if newest is None:
+        return Check(Name.BACKUP, Level.WARNING, "No copy of the database yet. The daily service makes one every night")
+    days = (now.astimezone(NEW_YORK).date() - newest).days
+    return Check(Name.BACKUP, Level.PROBLEM if days > BACKUP_OLD_DAYS else Level.WARNING if days > BACKUP_LATE_DAYS else Level.OK, f"Newest copy: {newest}")

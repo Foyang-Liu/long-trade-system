@@ -1,0 +1,16 @@
+# Linux: starts the daily service at boot and again if it stops. Replace PROJECT, UV and USER first, see the README.
+[Unit]
+Description=Quant trading service
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=USER
+WorkingDirectory=PROJECT
+ExecStart=UV run quant run
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

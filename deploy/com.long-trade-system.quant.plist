@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: starts the daily service at login and again if it stops. Replace PROJECT and UV first, see the README. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.long-trade-system.quant</string>
+  <key>ProgramArguments</key>
+  <array><string>UV</string><string>run</string><string>quant</string><string>run</string></array>
+  <key>WorkingDirectory</key><string>PROJECT</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>PROJECT/data/service.log</string>
+  <key>StandardErrorPath</key><string>PROJECT/data/service.log</string>
+</dict>
+</plist>
