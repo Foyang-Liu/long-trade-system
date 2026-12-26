@@ -129,6 +129,11 @@ def test_practice_on_the_sample_changes_nothing(conn, market):
     train_version(conn, sample, TREND_RULE, NOW)
     outcome = submit_version(conn, sample, NAME, NOW)
     assert outcome.is_practice and len(outcome.checks) == 7 and outcome.version["status"] == "draft"
+    page = outcome.report.read_text()
+    assert f"on the unseen years {outcome.unseen_period}:" in page and "on the reserved years 2024-01-02 to 2024-07-01:" in page
+    assert outcome.unseen_period.endswith("to 2023-09-29") and "Rule, whole period" in page and "Rule, per year" not in page
+    shown = TestClient(create_app(sample), base_url="http://localhost").get(f"/strategies/{NAME}").text
+    assert outcome.unseen_period in shown and "2024-01-02 to 2024-07-01" in shown
     submit_version(conn, sample, NAME, NOW + timedelta(minutes=1))  # Practice can be repeated.
     assert store.newest_checks(conn, outcome.version["id"]) == outcome.checks
     assert store.submissions(conn, NAME) == 0

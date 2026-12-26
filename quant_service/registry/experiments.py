@@ -11,9 +11,10 @@ import pandas as pd
 
 import quant_service
 from quant_service.config import Config
+from quant_service.errors import describe
 from quant_service.registry import checks, store
 from quant_service.registry.checks import CheckResult
-from quant_service.registry.pages import checks_card, training_cards
+from quant_service.registry.pages import checks_card, period, training_cards
 from quant_service.registry.store import NotAllowed, Status
 from quant_service.research import metrics
 from quant_service.research.backtest import Backtest, last_day
@@ -31,6 +32,7 @@ class Outcome:
     checks: list[CheckResult]
     report: Path
     is_practice: bool
+    unseen_period: str  # What every check except the one on the reserved years looked at.
 
     @property
     def passed(self) -> bool:
@@ -62,7 +64,7 @@ def train_version(conn: sqlite3.Connection, config: Config, rule: Rule, now: dat
         conn.execute("UPDATE experiments SET data_cutoff = ? WHERE id = ?", (training.data_cutoff.isoformat(), experiment_id))
         conn.execute("UPDATE strategy_versions SET chosen_params = ? WHERE id = ?", (json.dumps(training.chosen), version["id"]))
         extra = {"chosen_params": training.chosen, "nearby": nearby, "monthly_excess": excess.tolist(),
-                 "reserved_start": training.plan.reserved_start.date().isoformat(), "variations_tried": len(tried)}
+                 "reserved_start": training.plan.reserved_start.date().isoformat(), "variations_tried": len(tried), "unseen_period": period(training.unseen.summary)}
         return training.unseen, results, training_cards(training, results, len(tried)), extra
 
     return _experiment(conn, config, version, "train", now, run)
@@ -103,7 +105,7 @@ def submit_version(conn: sqlite3.Connection, config: Config, strategy: str, now:
             passed = results[-1].passed
             store.change_status(conn, version["id"], Status.PAPER if passed else Status.FAILED,
                                 "Passed every check" if passed else f"Failed: {results[-1].name}", "checks", now)
-        return result, results, checks_card(results), {}
+        return result, results, checks_card(results, period(before), period(result.summary)), {"unseen_period": period(before)}
 
     return _experiment(conn, config, version, "final", now, run)
 
@@ -138,9 +140,10 @@ def _experiment(conn: sqlite3.Connection, config: Config, version: sqlite3.Row, 
     except BaseException as error:
         with conn:
             conn.execute("UPDATE experiments SET status = 'failed', error = ? WHERE id = ?",
-                         (f"{type(error).__name__}: {error}", experiment_id))
+                         (describe(error), experiment_id))
         raise
-    return Outcome(store.get_version(conn, version["id"]), backtest, results, report, practice)
+    return Outcome(store.get_version(conn, version["id"]), backtest, results, report, practice,
+                   extra["unseen_period"])
 
 
 def _save_trials(conn: sqlite3.Connection, experiment_id: int, training: Training) -> None:

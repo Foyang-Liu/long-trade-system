@@ -50,7 +50,8 @@ def training_checks(summary: dict, nearby: Sequence[float], luck: float | None, 
 
 
 def reserved_check(summary: dict) -> CheckResult:
-    return _above_zero(RESERVED, summary["yearly_return"] - summary["index_yearly_return"])
+    rule, index = metrics.shown_returns(summary)
+    return _above_zero(RESERVED, rule - index)
 
 
 def confidence_not_luck(monthly_excess: pd.Series, tried: Sequence[float]) -> float | None:

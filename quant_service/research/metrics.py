@@ -11,6 +11,25 @@ from quant_service.rules.engine import SellReason
 HORIZONS = {"3 months": 63, "6 months": 126, "12 months": 252}  # Trading days
 
 
+SHORT_PERIOD_DAYS = 350  # A yearly rate for less than this would exaggerate a small gain or loss.
+
+
+def returns(values: pd.Series, index_values: pd.Series) -> dict:
+    return {
+        "yearly_return": yearly_return(values),
+        "index_yearly_return": yearly_return(index_values),
+        "total_return": float(values.iloc[-1] / values.iloc[0] - 1),
+        "index_total_return": float(index_values.iloc[-1] / index_values.iloc[0] - 1),
+        "is_short": (values.index[-1] - values.index[0]).days < SHORT_PERIOD_DAYS,
+    }
+
+
+def shown_returns(result: dict) -> tuple[float, float]:
+    """The rule's and the index fund's return: per year, or simply over the whole period if that is short."""
+    kind = "total_return" if result["is_short"] else "yearly_return"
+    return result[kind], result[f"index_{kind}"]
+
+
 def yearly_return(values: pd.Series) -> float:
     years = (values.index[-1] - values.index[0]).days / 365.25
     return float((values.iloc[-1] / values.iloc[0]) ** (1 / years) - 1)
@@ -83,8 +102,7 @@ def summarize(values: pd.Series, index_values: pd.Series, invested: pd.Series, t
     return {
         "start": values.index[0].date().isoformat(),
         "end": values.index[-1].date().isoformat(),
-        "yearly_return": yearly_return(values),
-        "index_yearly_return": yearly_return(index_values),
+        **returns(values, index_values),
         "worst_fall": worst_fall(values),
         "index_worst_fall": worst_fall(index_values),
         "share_of_12_month_periods_ahead": share_of_years_ahead(values, index_values),

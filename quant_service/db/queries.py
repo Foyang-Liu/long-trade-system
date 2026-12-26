@@ -16,3 +16,9 @@ def last_good_day(conn: sqlite3.Connection, mode: str = "sample") -> str | None:
     """The newest day that was downloaded and passed its checks. In full mode, the free sample does not count."""
     return conn.execute("SELECT MAX(date) FROM data_runs WHERE status = 'ok' AND (mode = 'full' OR ? = 'sample')",
                         (mode,)).fetchone()[0]
+
+
+def find_instrument(conn: sqlite3.Connection, symbol: str) -> sqlite3.Row | None:
+    """The stock or fund that uses this symbol today, or else the last one that did."""
+    return conn.execute("SELECT * FROM instruments WHERE symbol = ? ORDER BY delisted_on IS NOT NULL, delisted_on DESC LIMIT 1",
+                        (symbol.strip().upper(),)).fetchone()

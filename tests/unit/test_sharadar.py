@@ -45,3 +45,11 @@ def test_gives_up_after_three_tries():
     with pytest.raises(ProviderError) as caught:
         list(Sharadar("secret-key", client, retry_wait=0).rows("stocks"))
     assert len(calls) == 3 and "secret-key" not in str(caught.value)
+
+
+def test_a_broken_bulk_download_does_not_show_the_key():
+    def cut_off(request):
+        raise httpx.ReadError(f"broken: {request.url}")
+    with pytest.raises(ProviderError, match="ReadError") as error:
+        list(Sharadar("secret-key", httpx.Client(transport=httpx.MockTransport(cut_off))).bulk("stocks"))
+    assert "secret-key" not in str(error.value) and error.value.__suppress_context__

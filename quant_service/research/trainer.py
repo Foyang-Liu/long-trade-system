@@ -120,8 +120,8 @@ def _switching(rule: Rule, history: History, params: list[Params], tests: list[t
 
 def _result(history: History, result: Result, start: int = 0, end: int | None = None) -> dict:
     values, index_values = result.values.iloc[start:end], history.index_values(result).iloc[start:end]
-    yearly, index = metrics.yearly_return(values), metrics.yearly_return(index_values)
-    return {"yearly_return": yearly, "index_yearly_return": index, "above_index": yearly - index,
+    returns = metrics.returns(values, index_values)
+    return {**returns, "above_index": returns["yearly_return"] - returns["index_yearly_return"],
             "steadiness": metrics.steadiness(metrics.monthly_excess(values, index_values))}
 
 

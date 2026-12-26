@@ -2,9 +2,11 @@
 import hashlib
 import json
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 
+from quant_service.calendar import NEW_YORK
+from quant_service.notifier.events import EventType, add_event
 from quant_service.registry.checks import CheckResult
 from quant_service.rules.spec import Rule
 
@@ -72,12 +74,22 @@ def find_version(conn: sqlite3.Connection, strategy: str, number: int | None = N
 
 
 def change_status(conn: sqlite3.Connection, version_id: int, to: Status, reason: str, by: str, now: datetime) -> None:
-    """Runs inside the caller's transaction."""
-    now_is = get_version(conn, version_id)["status"]
+    """Also saves the event that tells you about it. Runs inside the caller's transaction."""
+    version = get_version(conn, version_id)
+    now_is = version["status"]
     if to not in MOVES[now_is]:
         raise NotAllowed(f"A version that is '{now_is}' cannot become '{to}'")
     conn.execute("UPDATE strategy_versions SET status = ? WHERE id = ?", (to, version_id))
     _history(conn, version_id, now_is, to, reason, by, now)
+    add_event(conn, EventType.STATUS_CHANGED, {"strategy": version["strategy_id"], "version": version["version"],
+                                               "from": now_is, "to": to, "reason": reason}, now)
+
+
+def trial_began(conn: sqlite3.Connection, version_id: int) -> date:
+    """The New York date on which a version was put on paper."""
+    changed_at, = conn.execute("SELECT MAX(changed_at) FROM strategy_status_history WHERE version_id = ? AND to_status = ?",
+                               (version_id, Status.PAPER)).fetchone()
+    return datetime.fromisoformat(changed_at).astimezone(NEW_YORK).date()
 
 
 def submissions(conn: sqlite3.Connection, strategy: str) -> int:

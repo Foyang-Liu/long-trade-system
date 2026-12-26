@@ -7,6 +7,7 @@ from itertools import batched, chain
 
 from quant_service.calendar import FIRST_DAY, latest_complete_day, trading_days
 from quant_service.config import Config
+from quant_service.errors import describe
 from quant_service.ingestion.quality import check_quality
 from quant_service.ingestion.sharadar import ProviderError, Row, Sharadar
 from quant_service.ingestion.source import PERIODS, FullSource, SampleSource, Source, by_ticker, reports_by_ticker
@@ -43,7 +44,7 @@ def update(conn: sqlite3.Connection, config: Config, provider: Sharadar, now: da
     except Exception as error:
         with conn:
             conn.execute("UPDATE data_runs SET status = 'failed', error = ?, error_type = ?, finished_at = ? WHERE id = ?",
-                         (f"{type(error).__name__}: {error}", type(error).__name__, datetime.now(UTC).isoformat(), run_id))
+                         (describe(error), type(error).__name__, datetime.now(UTC).isoformat(), run_id))
         raise
     return run_id
 

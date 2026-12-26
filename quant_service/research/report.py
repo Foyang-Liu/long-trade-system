@@ -8,7 +8,7 @@ import pandas as pd
 
 from quant_service.html import page, table
 from quant_service.research.backtest import Backtest
-from quant_service.research.metrics import yearly_table
+from quant_service.research.metrics import shown_returns, yearly_table
 from quant_service.rules.engine import SellReason
 
 STYLE = """<style>:root{--rule:light-dark(#257de0,#338ced);--index:light-dark(#f47230,#e76624)}
@@ -56,9 +56,10 @@ def save_report(backtest: Backtest, folder: Path, now: datetime, title: str | No
 
 def render(backtest: Backtest, title: str, cards: str = "", parameters: str | None = None) -> str:
     s, rule = backtest.summary, backtest.rule
-    costs = s["settings"]
+    costs, (rule_return, index_return) = s["settings"], shown_returns(s)
+    period = "whole period" if s["is_short"] else "per year"
     figures = [
-        ("Rule, per year", percent(s["yearly_return"])), ("Index fund, per year", percent(s["index_yearly_return"])),
+        (f"Rule, {period}", percent(rule_return)), (f"Index fund, {period}", percent(index_return)),
         ("Rule, worst fall", percent(s["worst_fall"])), ("Index fund, worst fall", percent(s["index_worst_fall"])),
         ("12-month periods ahead of the index", percent(s["share_of_12_month_periods_ahead"])),
         ("Money invested on average", percent(s["average_invested"])),

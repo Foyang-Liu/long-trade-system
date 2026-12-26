@@ -9,7 +9,15 @@ import pytest
 from fake_sharadar import NOW, FakeSharadar, company, price, report
 
 from quant_service.calendar import trading_days
-from quant_service.config import BacktestSettings, Config, PassMarks, TrainingSettings
+from quant_service.config import (
+    BacktestSettings,
+    Config,
+    PassMarks,
+    ServiceSettings,
+    SignalSettings,
+    TrainingSettings,
+    TrialMarks,
+)
 from quant_service.db import connect
 from quant_service.ingestion.load import update
 from quant_service.ingestion.sharadar import Sharadar
@@ -37,7 +45,11 @@ def config(tmp_path: Path) -> Config:
                             for mode in ("sample", "full")},
                   pass_marks=PassMarks(yearly_return_above_index=0.02, share_of_12_month_periods_ahead=0.6,
                                        worst_fall_compared_with_index=1.2, closed_trades=100, confidence_not_luck=0.9,
-                                       max_submissions=3))
+                                       max_submissions=3),
+                  trial=TrialMarks(months_on_paper=6, positions_held_3_months=10, range_confidence=0.95,
+                                   worst_fall_compared_with_backtest=1.5, months_behind_index=24),
+                  signals=SignalSettings(expire_after_trading_days=10, reminder_months=1),
+                  service=ServiceSettings(retry_data_minutes=30, retry_data_times=6, crash_tries=3, keep_backups_days=30))
 
 
 @pytest.fixture

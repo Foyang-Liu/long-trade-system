@@ -7,7 +7,8 @@ import json
 import math
 import sqlite3
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime
+from dataclasses import asdict
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -21,17 +22,35 @@ from quant_service.calendar import NEW_YORK
 from quant_service.config import Config
 from quant_service.data_view import DataView
 from quant_service.db import connect
+from quant_service.jobs.queue import get_job
 from quant_service.monitor import pages
+from quant_service.monitor.alerts import list_alerts
 from quant_service.monitor.checks import overall, run_checks
+from quant_service.notifier.events import list_events
+from quant_service.portfolio import pages as portfolio_pages
+from quant_service.portfolio.journal import journal
+from quant_service.portfolio.trades import list_trades
+from quant_service.portfolio.value import portfolio
 from quant_service.registry import pages as strategy_pages
 from quant_service.registry import store
+from quant_service.registry.checks import CheckResult
+from quant_service.registry.lifecycle import live_checks, trial_checks
+from quant_service.registry.store import Status
 from quant_service.rules.factors import FACTORS, FactorData
+from quant_service.scanner.model import Performance, performance
+from quant_service.scanner.signals import get_signal, list_signals
+
+PRACTICE_NOTE = '<div class="card" style="margin:0 0 20px"><b>Practice copy.</b> These signals and results are not real.</div>'
 
 
 def create_app(config: Config) -> FastAPI:
     app = FastAPI(title="Quant trading service")
     # Refuses requests from other websites that try to reach this machine.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+    class Page(HTMLResponse):
+        def render(self, content: str) -> bytes:
+            return super().render(content.replace("<main>", f"<main>{PRACTICE_NOTE}", 1) if config.is_practice else content)
 
     @app.exception_handler(StarletteHTTPException)
     async def problem(request: Request, error: StarletteHTTPException) -> Response:
@@ -59,13 +78,14 @@ def create_app(config: Config) -> FastAPI:
     def health() -> dict:
         return {"status": "ok"}
 
-    @app.get("/status", response_class=HTMLResponse)
+    @app.get("/status", response_class=Page)
     async def status(conn: Conn) -> str:
         now = datetime.now(UTC)
-        checks = run_checks(conn, config.database, now)
-        return pages.status_page(checks, _facts(conn), _runs(conn), _open_issues(conn), now.strftime("%Y-%m-%d %H:%M"))
+        checks = run_checks(conn, config, now)
+        return pages.status_page(checks, _facts(conn), _runs(conn), _open_issues(conn), now.strftime("%Y-%m-%d %H:%M"),
+                                 list_alerts(conn, only_open=True), _scans(conn))
 
-    @app.get("/stock", response_class=HTMLResponse)
+    @app.get("/stock", response_class=Page)
     async def stock(conn: Conn, symbol: str, as_of: str = "") -> str:
         symbol = symbol.strip().upper()
         try:
@@ -79,7 +99,7 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/v1/data/status")
     async def data_status(conn: Conn) -> dict:
-        checks = run_checks(conn, config.database, datetime.now(UTC))
+        checks = run_checks(conn, config, datetime.now(UTC))
         return {"status": overall(checks), "checks": [vars(check) for check in checks], "stored": _facts(conn),
                 "runs": [dict(run) for run in _runs(conn)], "open_issues": [dict(issue) for issue in _open_issues(conn)]}
 
@@ -115,13 +135,24 @@ def create_app(config: Config) -> FastAPI:
         ids = existing(conn, instrument_id)
         return _records(DataView(conn, as_of or datetime.now(NEW_YORK).date()).fundamentals(ids, period_type))
 
-    @app.get("/strategies", response_class=HTMLResponse)
+    @app.get("/strategies", response_class=Page)
     async def strategies_page(conn: Conn) -> str:
         return strategy_pages.strategies_page(store.all_versions(conn))
 
-    @app.get("/strategies/{strategy_id}", response_class=HTMLResponse)
+    @app.get("/strategies/{strategy_id}", response_class=Page)
     async def strategy_page(conn: Conn, strategy_id: str) -> str:
-        return strategy_pages.strategy_page(*strategy_or_404(conn, strategy_id))
+        row, versions = strategy_or_404(conn, strategy_id)
+        models = {v["id"]: (model, _model_checks(conn, config, v, model)) for v in versions if (model := performance(conn, v["id"]))}
+        return strategy_pages.strategy_page(row, versions, models)
+
+    @app.get("/signals", response_class=Page)
+    async def signals_page(conn: Conn) -> str:
+        decisions = {row["signal_id"]: row for row in journal(conn) if row["decision"]}
+        return portfolio_pages.signals_page(list_signals(conn), decisions)
+
+    @app.get("/portfolio", response_class=Page)
+    async def portfolio_page(conn: Conn) -> str:
+        return portfolio_pages.portfolio_page(portfolio(conn, datetime.now(NEW_YORK).date()), list_trades(conn))
 
     @app.get("/reports/{experiment_id}")
     async def report(conn: Conn, experiment_id: int) -> FileResponse:
@@ -170,7 +201,75 @@ def create_app(config: Config) -> FastAPI:
                               "WHERE experiment_id = ? ORDER BY round, trial_no", (experiment_id,))
         return {**_with_json(row), "trials": [_with_json(trial) for trial in trials]}
 
+    @app.get("/v1/versions/{version_id}/performance")
+    async def performance_of_version(conn: Conn, version_id: int) -> dict:
+        model, version = performance(conn, version_id), store.get_version(conn, version_id)
+        if model is None or version is None:
+            raise HTTPException(404, "This version has no model portfolio")
+        values = [{"date": day.date().isoformat(), **row} for day, row in zip(model.values.index, model.values.to_dict("records"), strict=True)]
+        return {"values": values, "positions": model.positions, "checks": [vars(c) for c in _model_checks(conn, config, version, model)]}
+
+    @app.get("/v1/signals")
+    async def signals(conn: Conn, status: str | None = None) -> list[dict]:
+        return list_signals(conn, status)
+
+    @app.get("/v1/signals/{signal_id}")
+    async def signal(conn: Conn, signal_id: int) -> dict:
+        return found_or_404(get_signal(conn, signal_id), "signal")
+
+    @app.get("/v1/portfolio")
+    async def holdings(conn: Conn) -> dict:
+        return asdict(portfolio(conn, datetime.now(NEW_YORK).date()))
+
+    @app.get("/v1/trades")
+    async def trades(conn: Conn) -> list[dict]:
+        return [dict(row) for row in list_trades(conn)]
+
+    @app.get("/v1/journal")
+    async def signals_and_decisions(conn: Conn) -> list[dict]:
+        return [dict(row) for row in journal(conn)]
+
+    @app.get("/v1/jobs/{job_id}")
+    async def job(conn: Conn, job_id: int) -> dict:
+        return dict(found_or_404(get_job(conn, job_id), "job"))
+
+    @app.get("/v1/events")
+    async def events(conn: Conn, status: str | None = None) -> list[dict]:
+        return [{**dict(row), "payload": json.loads(row["payload"])} for row in list_events(conn, status)]
+
+    @app.get("/v1/monitor/checks")
+    async def monitor_checks(conn: Conn) -> list[dict]:
+        """As last recorded by the daily service. /v1/data/status runs them now."""
+        return [dict(row) for row in conn.execute("SELECT * FROM check_status ORDER BY check_name")]
+
+    @app.get("/v1/monitor/history")
+    async def monitor_history(conn: Conn, days: int = 30) -> dict:
+        since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        return {"changes": [dict(row) for row in conn.execute("SELECT * FROM check_history WHERE changed_at >= ? ORDER BY id DESC", (since,))],
+                "scans": [dict(row) for row in conn.execute("SELECT * FROM scans WHERE finished_at >= ? ORDER BY date DESC", (since,))]}
+
+    @app.get("/v1/monitor/alerts")
+    async def alerts(conn: Conn) -> list[dict]:
+        return [dict(row) for row in list_alerts(conn)]
+
     return app
+
+
+def found_or_404[T](found: T | None, what: str) -> T:
+    if found is None:
+        raise HTTPException(404, f"No such {what}")
+    return found
+
+
+def _model_checks(conn: sqlite3.Connection, config: Config, version: sqlite3.Row | dict, model: Performance) -> list[CheckResult]:
+    """How a trial is going, or whether a live version still does well enough."""
+    if version["status"] == Status.PAPER:
+        return trial_checks(conn, config, version["id"], model, model.values.index[-1].date())
+    return live_checks(conn, config, version["id"], model) if version["status"] == Status.LIVE else []
+
+
+def _scans(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM scans ORDER BY date DESC LIMIT 10").fetchall()
 
 
 def _with_json(row) -> dict:

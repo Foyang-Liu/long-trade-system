@@ -41,3 +41,22 @@ pass_marks:
   closed_trades: 100
   confidence_not_luck: 0.9
   max_submissions: 3            # per strategy
+
+# When a paper trial ends, and when a live version is retired (service design, section 2.7).
+trial:
+  months_on_paper: 6
+  positions_held_3_months: 10
+  range_confidence: 0.95        # the trial may not do worse than 95 of 100 trials would, going by the backtest
+  worst_fall_compared_with_backtest: 1.5
+  months_behind_index: 24
+
+signals:
+  expire_after_trading_days: 10
+  reminder_months: 1            # how often a sell signal is repeated while you still hold the stock
+
+# The daily service (quant run).
+service:
+  retry_data_minutes: 30        # when the day's data is late or incomplete
+  retry_data_times: 6           # then the day's scan is skipped
+  crash_tries: 3
+  keep_backups_days: 30

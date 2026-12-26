@@ -53,11 +53,14 @@ class Sharadar:
     def bulk(self, table: str) -> Iterator[Row]:
         """The full history of a table from its zipped file. Needs a paid plan."""
         with tempfile.TemporaryFile() as file:
-            with self._client.stream("GET", f"{BASE_URL}/{table}",
-                                     params={"api_key": self._key, "years": "full"}) as response:
-                self._check(table, response)
-                for chunk in response.iter_bytes():
-                    file.write(chunk)
+            try:
+                with self._client.stream("GET", f"{BASE_URL}/{table}",
+                                         params={"api_key": self._key, "years": "full"}) as response:
+                    self._check(table, response)
+                    for chunk in response.iter_bytes():
+                        file.write(chunk)
+            except httpx.HTTPError as error:  # The full message could contain the key.
+                raise ProviderError(f"{table}: the full history could not be downloaded ({type(error).__name__})") from None
             with zipfile.ZipFile(file) as archive:
                 for name in archive.namelist():
                     with archive.open(name) as raw:

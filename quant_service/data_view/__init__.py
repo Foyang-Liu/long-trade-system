@@ -52,6 +52,11 @@ class DataView:
                                   (self._market, self._as_of[:7]))
         return [row[0] for row in rows]
 
+    def ever_allowed(self) -> set[int]:
+        """Every stock that a strategy could choose from at some time until then."""
+        return {row[0] for row in self._conn.execute(
+            "SELECT DISTINCT instrument_id FROM universe_members WHERE market = ? AND month <= ?", (self._market, self._as_of[:7]))}
+
     def prices(self, instrument_ids: Iterable[int], lookback_days: int) -> pd.DataFrame:
         """Daily prices for the last `lookback_days` trading days, oldest first."""
         start = self._conn.execute(
@@ -106,6 +111,15 @@ class DataView:
         member = allowed.reindex(index=[day[:7] for day in days], columns=ids, fill_value=False).to_numpy(dtype=bool)
         return Panel(pd.DatetimeIndex(days), ids, opens, closes, returns, member,
                      self._suspect(row_of, ids))
+
+    def splits(self) -> dict[int, list[tuple[str, float]]]:
+        """For each stock, the date and ratio of every split so far, oldest first. 4 means four shares for one."""
+        found: dict[int, list[tuple[str, float]]] = {}
+        for instrument_id, day, ratio in self._conn.execute(
+                "SELECT instrument_id, ex_date, value FROM corporate_actions WHERE kind = 'split' AND value > 0 AND ex_date <= ? "
+                "ORDER BY ex_date", (self._as_of,)):
+            found.setdefault(instrument_id, []).append((day, ratio))
+        return found
 
     def delisted(self) -> dict[int, str]:
         """Reason for every stock that has been delisted since. For settling pretend trades only, never for decisions."""

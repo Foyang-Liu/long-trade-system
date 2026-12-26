@@ -7,7 +7,7 @@ from quant_service.registry import checks
 
 MARKS = PassMarks(0.02, 0.6, 1.2, 100, 0.9, 3)
 GOOD = {"yearly_return": 0.13, "index_yearly_return": 0.1, "worst_fall": -0.36, "index_worst_fall": -0.3,
-        "share_of_12_month_periods_ahead": 0.6, "closed_trades": 100}
+        "share_of_12_month_periods_ahead": 0.6, "closed_trades": 100, "is_short": False}
 
 
 def failed(changes=None, nearby=(0.01, 0.02), luck=0.95) -> list[str]:
@@ -35,6 +35,12 @@ def test_each_check_can_fail_alone(arguments, name):
 def test_reserved_years():
     assert checks.reserved_check(GOOD).passed
     assert not checks.reserved_check({**GOOD, "yearly_return": 0.1}).passed
+
+
+def test_reserved_period_under_a_year_shows_the_plain_result():
+    short = {**GOOD, "is_short": True, "total_return": -0.03, "index_total_return": 0.01}
+    result = checks.reserved_check(short)
+    assert result.value == pytest.approx(-0.04) and not result.passed
 
 
 def test_luck_matches_the_published_example():

@@ -29,12 +29,12 @@ Where the examples differ from section 7 of the high-level design, this document
 | 5 | Rule engine and factors | Validates rules, calculates factors, decides what a rule would buy or sell | Nothing |
 | 6 | Trainer and backtester | Finds good parameter values and tests them on unseen years | Nothing |
 | 7 | Strategy registry | Stores strategies and versions, applies pass checks, changes status, records every experiment | Strategy tables, `experiments`, `experiment_trials`, `check_results` |
-| 8 | Daily scanner | Applies live and trial rules after each close, creates signals | `signals`, `model_positions`, `model_values` |
+| 8 | Daily scanner | Applies live and trial rules after each close, creates signals | `signals`, `scans`, `model_positions`, `model_buys`, `model_values` |
 | 9 | Portfolio and journal | Records your trades and the Trader's decisions, works out holdings | `trades`, `decisions`, `instrument_preferences` |
-| 10 | Notifier | Delivers events to the agents | `events` |
-| 11 | Monitor | Checks every module, shows the status page, emails you about problems | `check_status`, `check_history`, `alerts` |
+| 10 | Notifier | Delivers events to the agents | `events`, `emails` |
+| 11 | Monitor | Checks every module, shows the status page, emails you about problems | `check_status`, `check_history`, `alerts`, `service_runs` |
 
-Each table has one owning module. Other modules go through the owner to change it.
+Each table has one owning module. Other modules go through the owner to change it. The only exception is `quant practice`, which prepares its own copy of the database.
 
 The portfolio and journal is a separate box in the high-level design. It lives inside this service because the scanner needs your holdings every day and one database is simpler to back up.
 
@@ -53,7 +53,9 @@ An HTTP API that listens only on the local machine (`127.0.0.1`). Each caller ha
 - The daily job runs at 23:45 New York time on trading days, after the provider's final delivery at 23:30. That is normally 04:45 in Dublin, so signals are ready before the US market opens again. Holidays come from the exchange calendar.
 - Every job has a unique key such as `daily:US:2027-01-15`, so running it twice has no effect.
 - If the machine was off, missed days are processed in order when it wakes. Only the newest day sends signals, so you never get an out-of-date alert.
-- One worker runs jobs one at a time. Daily jobs go ahead of waiting research jobs.
+- One worker runs jobs one at a time. Research still runs from the command line. It joins the queue when the Researcher needs it.
+- `quant run` is the whole service: one thread for jobs and emails, one for the checks, and the web pages. `quant daily` runs the day's job by hand. A lock keeps two of them from running at once.
+- An unexpected error in the service itself ends the program, and the operating system starts it again.
 
 ### 2.3 Data ingestion
 
@@ -211,9 +213,19 @@ How they are measured:
 - **All checks except the reserved years run after training.** If one fails, submitting is refused, so no submission and no reserved years are wasted. If the code or settings changed since training, the version must be trained again.
 - An interrupted final test can be repeated, because nobody saw its result.
 
+A result for less than about a year is shown for the whole period, not as a yearly rate. The checks are listed with the period each one looked at.
+
 The pass marks are in `config.yaml`.
 
 **Checks to go live (proposed):** at least 6 months on paper, at least 10 positions held for 3 months, no unresolved data problems, and a result within the range the backtest predicted.
+
+How they are measured:
+
+- **Within the range** means: the lead over the index fund is not lower than in 95 of 100 periods of that length, going by the monthly results of the unseen years. Doing better than predicted is fine.
+- **Data problems** are open issues on the newest day in stocks the model portfolio holds.
+- The trial goes on until it is long enough and has enough positions. Only then does it end, as `live` or `retired`. An older version never replaces a newer one that is live: it is retired instead.
+- A trial starts on the day the version goes on paper. Missed days from before that are not played.
+- The code checks this after every scan, and you get an email.
 
 A 6-month trial cannot prove that a strategy makes money. It catches broken data, hidden errors and rules that only worked in the past.
 
@@ -229,7 +241,9 @@ Each paper and live version has a **model portfolio**: a simulated account that 
 - When a version goes live, positions its model portfolio already holds are not signalled again.
 - For each stock you really own that came from a signal, it applies that version's sell rules and your actual buy date, and creates a **sell signal** when they match.
 - Every stock you own gets the early warning checks, including stocks you bought without a signal.
-- Stocks you blocked never produce buy signals.
+- Stocks you blocked never produce buy signals. A stock you watch gives one when it meets the rule's conditions, even if it is not on the allowed list or the model portfolio has no room for it. It comes once, and again only if the stock stopped meeting them in between.
+- A buy that the model portfolio decided on a missed day is not signalled later. You see it on the strategy's page. A sell signal for your own stock is not lost: the newest day looks again. For a financial collapse it looks at reports from up to 65 trading days back, because a report can also be delivered after its filing date. Reports from before your purchase do not count.
+- Each reason to sell your own stock is sent by itself. Skipping an early warning hides neither another warning nor the rule's own sell signal.
 - The same signal is never created twice for the same version and stock on the same day, and an open signal is not repeated. If you still hold a stock after a sell signal expires, you get a reminder at most once a month.
 
 ### 2.9 Portfolio and journal
@@ -237,9 +251,11 @@ Each paper and live version has a **model portfolio**: a simulated account that 
 - You record trades. Holdings are calculated from trades and never edited directly.
 - The 3-month clock starts at your first purchase of a stock. Buying more does not restart it, and it resets once you sell everything.
 - Mistakes are corrected by voiding a trade and adding a new one, so history stays complete.
-- Each decision by the Trader is stored with its reasons, including skips.
+- Each decision is stored with its reasons, including skips. Until the Trader exists you decide yourself: recording a trade with a signal's number, or `quant skip`.
 
 ### 2.10 Notifier
+
+Until the Trader exists, `signal.created` and `strategy.status_changed` are emailed to you, with all signals of a day in one email. The other events start with the agents. Until then the monitor's emails cover data problems. The rest of this section describes the full version.
 
 Events are saved in the database together with the change that caused them, then sent to the agents' address. If an agent does not confirm, the notifier retries with growing gaps for 24 hours. Agents can also fetch missed events themselves, so nothing is lost while an agent is down.
 
@@ -262,7 +278,7 @@ The monitor tells you whether the service is healthy. It uses no AI, so it still
 
 | Check | Warning | Problem |
 |---|---|---|
-| Service | Restarted by itself | Restarted 3 times in one hour |
+| Service | Restarted by itself in the last day, or stopped by hand | Restarted 3 times in one hour, or no sign of life for 10 minutes |
 | Market data | 98% to 99% of stocks updated, or data issues still open | Under 98% after all retries, or an owned stock has no price |
 | Daily scan | Not finished by 07:00 New York time | Not finished by 09:00 New York time, or it failed 3 times |
 | Signal delivery | A signal is not confirmed after 1 hour | Not confirmed after 4 hours |
@@ -270,7 +286,9 @@ The monitor tells you whether the service is healthy. It uses no AI, so it still
 | Research jobs | Running for over 6 hours | Failed 3 times |
 | Disk space | Over 80% full | Over 90% full |
 | Backup | Older than 2 days | Older than 4 days |
-| Data subscription | The provider refuses one request | The provider refuses the key |
+| Data subscription | Not used yet | The provider refuses the key |
+
+While late data is still being tried again, market data shows a warning, not a problem. Once a day was given up, the problem stays until a later day works, so a long outage does not send "fixed" emails in between.
 
 **Emails to you**
 
@@ -412,7 +430,7 @@ One SQLite file. **PK** marks the primary key, and `?` marks a column that may b
 | Column | Type | Notes |
 |---|---|---|
 | `id` | integer, PK | |
-| `version_id` | integer | `job_id` is added with the scheduler in step 4 |
+| `version_id` | integer | `job_id` is added when research runs as jobs, with the agents |
 | `kind` | text | `train` or `final`. Only one successful `final` per version |
 | `data_cutoff` | date | Last date of data used |
 | `is_practice` | boolean | True on the free sample |
@@ -460,14 +478,20 @@ One SQLite file. **PK** marks the primary key, and `?` marks a column that may b
 
 Unique on `version_id`, `instrument_id`, `date`, `action` and `reason`, with an empty version treated as a value.
 
-**`model_positions`**: the simulated account of each version.
+**`scans`**: `market`, `date` PK, `sent` (0 for a day that was caught up later), `signals`, `finished_at`. Written together with everything the scan found, so a day is never scanned twice.
+
+**`model_positions`**: the simulated account of each version. Prices and shares are as they were on the day of purchase.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | integer, PK | |
 | `version_id`, `instrument_id` | integer | |
 | `opened_on`, `open_price`, `shares` | date, real, real | |
-| `closed_on?`, `close_price?`, `close_reason?` | date, real, text | |
+| `cost`, `proceeds?` | real, real | After costs |
+| `sell_reason?` | text | Decided, and waiting for the next opening price |
+| `closed_on?`, `close_reason?` | date, text | |
+
+**`model_buys`**: `version_id`, `place` PK, `instrument_id`. What each account buys at the next opening price.
 
 **`model_values`**: the daily value of each simulated account, used for the go-live and retirement checks.
 
@@ -504,9 +528,10 @@ Unique on `version_id`, `instrument_id`, `date`, `action` and `reason`, with an 
 
 | Table | Columns |
 |---|---|
-| `jobs` | `id` PK, `key` unique, `kind`, `payload` JSON, `status` (`queued`, `running`, `done`, `failed`), `attempts`, `error?`, `created_at`, `finished_at?` |
+| `jobs` | `id` PK, `key` unique, `kind`, `payload` JSON, `status` (`queued`, `running`, `done`, `failed`), `attempts`, `crashes` (crashes and late data each have their own number of tries), `next_try_at`, `error?`, `created_at`, `started_at?`, `finished_at?` |
+| `emails` | `id` PK, `subject`, `tried_at`, `error?`. Every email that was tried, without its text |
+| `service_runs` | `id` PK, `started_at`, `heartbeat_at`, `stopped_at?`, `after_crash` |
 | `events` | `id` PK, `type`, `recipient`, `payload` JSON, `status` (`pending`, `confirmed`, `expired`), `attempts`, `next_try_at?`, `created_at` |
-| `settings` | `key` PK, `value` JSON, `updated_at`. Holds the loss limit, fees and pass marks |
 
 **Monitoring**
 
@@ -514,7 +539,9 @@ Unique on `version_id`, `instrument_id`, `date`, `action` and `reason`, with an 
 |---|---|
 | `check_status` | `check_name` PK, `status` (`ok`, `warning`, `problem`), `detail`, `since`, `checked_at`. The latest result of each check |
 | `check_history` | `id` PK, `check_name`, `status`, `detail`, `changed_at`. One row only when a status changes |
-| `alerts` | `id` PK, `check_name`, `level` (`warning`, `problem`), `message`, `opened_at`, `seen_at?`, `fixed_at?`, `last_emailed_at?` |
+| `alerts` | `id` PK, `check_name`, `level` (`warning`, `problem`), `message`, `opened_at`, `seen_at?`, `fixed_at?`, `last_emailed_at?`, `fixed_emailed_at?` |
+
+There is no table for settings. The loss limit, fees and pass marks are in `config.yaml`, so a change is visible in git.
 
 ### 4.5 Main relationships
 
@@ -524,6 +551,8 @@ Unique on `version_id`, `instrument_id`, `date`, `action` and `reason`, with an 
 - `signals` has at most one `decision`, and any number of `trades`.
 
 ## 5. API endpoints
+
+Today the API only reads. Everything that changes data (POST, PUT, DELETE), `/settings` and `/journal/summary` come with the agents and their tokens. Until then you use the command line, see the README. Web pages: `/status`, `/signals`, `/portfolio`, `/strategies` and `/stock`.
 
 All API paths start with `/v1`, which the tables leave out. Web pages such as `/status` do not have it. R, T and O show who may call: Researcher, Trader, Owner.
 
@@ -655,7 +684,7 @@ long-trade-system/
   docs/
   quant_service/
     api/            routes, tokens and roles
-    jobs/           scheduler, worker
+    jobs/           the daily service: schedule, worker, practice
     ingestion/      provider adapters, quality checks
     data_view/      point-in-time reads
     rules/          rule format, factors, buy and sell decisions
@@ -671,6 +700,7 @@ long-trade-system/
     unit/           one part at a time, with hand-calculated answers
     integration/    parts working together, from download to report
   data/             database, reports, backups (not in git)
+  deploy/           starts the service by itself on a Mac or Linux
   config.yaml       fees, limits (no secrets)
   .env              provider key, email password and tokens (not in git)
 ```
@@ -685,13 +715,13 @@ long-trade-system/
 | An agent is down | Events wait and are retried. The agent can also fetch them |
 | Subscription is cancelled | The licence requires deleting downloaded data, including backups, within 30 days. After an annual plan or 12 monthly payments you may keep a copy. Reports, signals and trade records may always be kept |
 | Provider corrects old data | New values are saved. Finished experiments keep their cutoff date and results |
-| Database damaged | Restore the nightly backup, kept for 30 days |
+| Database damaged | Stop the service and run `quant restore` with a nightly backup, kept for 30 days. It is on the same disk, so copy one elsewhere now and then |
 
 The operating system restarts the service automatically if it stops. Section 2.11 explains how you hear about problems, including when the whole machine is down.
 
 ## 9. Tests that matter most
 
-Every build step comes with unit tests and integration tests. They use made-up companies and need no internet. A few extra checks against the provider's real free sample run only when asked for. The tests below matter most; 1 (for the backtest and training), 3, 4 and 5 exist now. Test 5 uses made-up random prices until the full history is available. The others come with the parts they test.
+Every build step comes with unit tests and integration tests. They use made-up companies and need no internet. A few extra checks against the provider's real free sample run only when asked for. The tests below matter most; All of them exist. Test 5 uses made-up random prices until the full history is available. In test 7, the machine itself is not switched off: the test checks that the signs of life are sent, and the outside watcher does the rest.
 
 1. **No future data:** delete everything after date X, run the scan for X, and get the same signals as with full data.
 2. **Same result:** running the scanner day by day gives the same trades as the backtest for that period.
@@ -710,7 +740,9 @@ Every build step comes with unit tests and integration tests. They use made-up c
 | 3 | Trainer, registry, pass checks | A rule passing or failing with reasons |
 | 4 | Scanner, model portfolio, notifier, portfolio, alert emails and outside watcher | Daily paper signals, and an email when you switch the service off |
 
-The API grows with each step. Until the first agent exists, it only reads data, accepts calls from the same machine only, and needs no tokens. Phase 1 of the high-level plan covers steps 1 and 2, and phase 2 covers steps 3 and 4. Until the Trader agent exists, the notifier emails plain alerts directly to you.
+The API grows with each step. Until the first agent exists, it only reads data, accepts calls from the same machine only, and needs no tokens. **Practice.** On the free sample no strategy can really reach its paper trial. `quant practice` plays the last weeks day by day on a copy of the database, as if it had, and writes the emails to files. Your own data does not change.
+
+Phase 1 of the high-level plan covers steps 1 and 2, and phase 2 covers steps 3 and 4. Until the Trader agent exists, the notifier emails plain alerts directly to you.
 
 ## 11. Not in this version
 

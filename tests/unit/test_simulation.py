@@ -21,7 +21,7 @@ def run(panel, buy=(), sell=(), settings=FREE, delisted=None):
         for day, column in pairs:
             result[day, column] = True
         return result
-    signals = Signals(panel.days, panel.close, mask(buy), mask(sell), np.full(panel.close.shape, 0.5), mask([]), panel.suspect)
+    signals = Signals(panel.days, panel.close, mask(buy), mask(buy), mask(sell), np.full(panel.close.shape, 0.5), mask([]), panel.suspect)
     return simulate(make_rule(), panel, signals, settings, 0, delisted or {})
 
 

@@ -1,6 +1,7 @@
 """Settings from config.yaml, secrets from .env."""
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -10,7 +11,7 @@ import yaml
 class Config:
     database: Path
     mode: str
-    api_key: str
+    api_key: str = field(repr=False)
     benchmark: str
     sample_tickers: tuple[str, ...]
     min_turnover_usd: float
@@ -21,6 +22,12 @@ class Config:
     backtest: "BacktestSettings"
     training: "dict[str, TrainingSettings]"  # By provider mode.
     pass_marks: "PassMarks"
+    trial: "TrialMarks"
+    signals: "SignalSettings"
+    service: "ServiceSettings"
+    email: "EmailSettings | None" = None   # None: not set up yet.
+    watcher: "WatcherSettings | None" = None
+    is_practice: bool = False              # Uses the copy made by `quant practice`.
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,68 @@ class PassMarks:
     max_submissions: int
 
 
+@dataclass(frozen=True)
+class TrialMarks:
+    """When a paper trial ends, and when a live version is retired (service design, section 2.7)."""
+    months_on_paper: int
+    positions_held_3_months: int
+    range_confidence: float
+    worst_fall_compared_with_backtest: float
+    months_behind_index: int
+
+
+@dataclass(frozen=True)
+class SignalSettings:
+    expire_after_trading_days: int
+    reminder_months: int
+
+
+@dataclass(frozen=True)
+class ServiceSettings:
+    retry_data_minutes: int
+    retry_data_times: int
+    crash_tries: int
+    keep_backups_days: int
+
+
+@dataclass(frozen=True)
+class EmailSettings:
+    host: str
+    port: int
+    user: str = field(repr=False)
+    password: str = field(repr=False)
+    to: str = field(repr=False)
+    sender: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class WatcherSettings:
+    """Addresses at a service outside this machine. It warns you when the signs of life stop."""
+    alive_url: str | None = field(repr=False)
+    daily_url: str | None = field(repr=False)
+
+
+def _email(env: Mapping[str, str]) -> EmailSettings | None:
+    needed = ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO")
+    missing = [name for name in needed if not env.get(name)]
+    if len(missing) == len(needed):
+        return None
+    if missing:
+        raise SystemExit(f".env: emails also need {', '.join(missing)}")
+    port = env.get("SMTP_PORT") or "587"
+    if not port.isdigit():
+        raise SystemExit(".env: SMTP_PORT must be a number, such as 587")
+    return EmailSettings(env["SMTP_HOST"], int(port), env["SMTP_USER"], env["SMTP_PASSWORD"], env["EMAIL_TO"],
+                         env.get("EMAIL_FROM") or env["SMTP_USER"])
+
+
+def _watcher(env: Mapping[str, str]) -> WatcherSettings | None:
+    alive, daily = env.get("WATCHER_ALIVE_URL") or None, env.get("WATCHER_DAILY_URL") or None
+    if any(url and not url.startswith("https://") for url in (alive, daily)):
+        raise SystemExit(".env: the WATCHER addresses must start with https://")
+    return WatcherSettings(alive, daily) if alive or daily else None
+
+
 def _read_env_file(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
@@ -91,4 +160,9 @@ def load_config(root: Path | None = None) -> Config:
         backtest=BacktestSettings(**raw["backtest"]),
         training={mode: TrainingSettings(**years) for mode, years in raw["training"].items()},
         pass_marks=PassMarks(**raw["pass_marks"]),
+        trial=TrialMarks(**raw["trial"]),
+        signals=SignalSettings(**raw["signals"]),
+        service=ServiceSettings(**raw["service"]),
+        email=_email(env),
+        watcher=_watcher(env),
     )

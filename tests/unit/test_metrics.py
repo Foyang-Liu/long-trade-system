@@ -69,3 +69,11 @@ def test_monthly_lead_over_the_index():
 def test_steadiness():
     assert metrics.steadiness(pd.Series([0.01, 0.02, 0.03])) == pytest.approx(2)
     assert metrics.steadiness(pd.Series([0.01, 0.01, 0.01, 0.01])) is None
+
+
+def test_only_periods_of_about_a_year_or_more_get_a_yearly_rate():
+    def shown(days):
+        result = metrics.returns(series(np.linspace(100, 110, days)), series(np.linspace(100, 102, days)))
+        return metrics.shown_returns(result)
+    assert shown(182) == pytest.approx((0.1, 0.02))  # Not 21% a year.
+    assert shown(731) == pytest.approx((1.1**0.5 - 1, 1.02**0.5 - 1), abs=1e-3)

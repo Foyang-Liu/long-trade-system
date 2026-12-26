@@ -12,7 +12,7 @@ TODAY = pd.Timestamp("2024-06-03")
 def signals(close, buy=None, sell=None, rank=None, collapsed=None, suspect=None) -> Signals:
     def row(values, fill):
         return np.array([values if values is not None else [fill] * len(close)])
-    return Signals(pd.DatetimeIndex([TODAY]), np.array([close], dtype=float), row(buy, False), row(sell, False),
+    return Signals(pd.DatetimeIndex([TODAY]), np.array([close], dtype=float), row(buy, False), row(buy, False), row(sell, False),
                    row(rank, 0.5).astype(float), row(collapsed, False), row(suspect, False))
 
 

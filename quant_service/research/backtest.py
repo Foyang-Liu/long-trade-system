@@ -1,5 +1,6 @@
 """Runs a rule over the stored history."""
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import date
 
@@ -38,10 +39,10 @@ class History:
         self.settings, self.delisted, self.symbols, self.is_sample = settings, delisted, symbols, is_sample
 
     @classmethod
-    def load(cls, conn: sqlite3.Connection, config: Config, as_of: date) -> "History":
-        """Market data as it was known on `as_of`."""
+    def load(cls, conn: sqlite3.Connection, config: Config, as_of: date, also: Iterable[int] = ()) -> "History":
+        """Market data as it was known on `as_of`, for every stock that was ever allowed. `also` adds other stocks."""
         view = DataView(conn, as_of)
-        panel = view.panel()
+        panel = view.panel(view.ever_allowed() | set(also))
         index = view.panel([view.index_fund(config.benchmark)])
         index_total = pd.Series(index.total_return[:, 0], index=panel.days, dtype=float).ffill()
         index_open = pd.Series(index.open_with_dividends[:, 0], index=panel.days, dtype=float).fillna(index_total)

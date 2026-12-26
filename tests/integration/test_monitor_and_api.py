@@ -16,7 +16,7 @@ def client(config) -> TestClient:
 
 
 def states(conn, config, now=NOW):
-    return {check.name: check.status for check in run_checks(conn, config.database, now)}
+    return {check.name: check.status for check in run_checks(conn, config, now)}
 
 
 def test_checks_follow_the_data(conn, config, provider, fake):
