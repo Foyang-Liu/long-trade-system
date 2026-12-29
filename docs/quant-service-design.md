@@ -294,7 +294,7 @@ While late data is still being tried again, market data shows a warning, not a p
 
 - A **problem** is emailed at once, then once a day until it is fixed or you mark it as seen. A second email tells you when it is fixed.
 - A **warning** appears on the status page and in the weekly summary only.
-- The **weekly summary** arrives every Sunday: scans completed, signals sent, warnings, and strategies by status.
+- The **weekly summary** is due every Sunday at 08:00 New York time. If the machine sleeps then, it comes when it is awake again, and is still about the 7 days before that Sunday: scans completed, signals sent, warnings, and strategies by status.
 
 Each email says what is wrong, what it means for your signals, and what to do next.
 
@@ -711,7 +711,7 @@ long-trade-system/
 | Problem | What happens |
 |---|---|
 | Provider is down or late | Retries for 3 hours, then skips the day, and the monitor emails you |
-| Machine off or restarting | Catches up in order when it starts. Only the newest day sends signals |
+| Machine off, asleep or restarting | Catches up in order when it is back. Only the newest day sends signals. After a sleep, the checks wait 5 minutes so that the sleep itself causes no alerts |
 | Scan crashes | Nothing is half-saved. The job runs again, up to 3 times |
 | An agent is down | Events wait and are retried. The agent can also fetch them |
 | Subscription is cancelled | The licence requires deleting downloaded data, including backups, within 30 days. After an annual plan or 12 monthly payments you may keep a copy. Reports, signals and trade records may always be kept |
@@ -767,5 +767,5 @@ Phase 1 of the high-level plan covers steps 1 and 2, and phase 2 covers steps 3 
 - 2026-12-25: US market first. Hong Kong is postponed.
 - 2026-12-25: the data provider is Sharadar. Nothing to buy until step 1 works on the free sample.
 - 2026-12-25: portfolio total in US dollars, messages by email, and a loss limit of 50%.
-- 2026-12-25: runs on a 24-hour machine, either a cloud server or a Mac mini.
+- 2026-12-25: runs on a 24-hour machine, either a cloud server or a Mac mini. Replaced on 2026-12-26: first about 3 months [on your MacBook Air](mac-setup.md), then AWS.
 - 2026-12-25: the service has a monitor (section 2.11). Its limits and the outside watcher are proposals.
