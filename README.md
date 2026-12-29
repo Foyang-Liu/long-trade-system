@@ -5,6 +5,7 @@ A personal assistant that watches the US stock market for opportunities worth ho
 - [High-level design](docs/high-level-design.md)
 - [Quant trading service design](docs/quant-service-design.md)
 - [AI agents design](docs/agents-design.md)
+- [Running it on your Mac](docs/mac-setup.md), and later [on AWS](docs/aws-setup-plan.md)
 
 ## What works today
 
@@ -49,7 +50,7 @@ uv run quant daily    # by hand: download, scan and send now
 uv run quant run      # all day: does the same at 23:45 New York time, and serves the web pages
 ```
 
-`quant run` must stay on, so in the end it belongs on a machine that is always on. If the machine was off, the next start catches up. Only the newest day sends signals.
+If the machine was off or asleep, `quant run` catches up afterwards. Only the newest day sends signals.
 
 **Emails.** Copy `.env.example` to `.env`, fill in the SMTP lines, and try `uv run quant test-email`. Without them, everything works except emails. Signals are always at http://localhost:8321/signals.
 
@@ -57,13 +58,13 @@ uv run quant run      # all day: does the same at 23:45 New York time, and serve
 
 | Setting | Expect a sign | Warn after |
 |---|---|---|
-| `WATCHER_ALIVE_URL` | Every 5 minutes | 30 minutes |
-| `WATCHER_DAILY_URL` | Every day | 10 hours |
+| `WATCHER_ALIVE_URL` | Every 5 minutes | 30 minutes. Leave it empty on a laptop that sleeps |
+| `WATCHER_DAILY_URL` | Every day | 10 hours, or 2 days on a laptop |
 
-**Start it by itself.** Replace the words in capitals in the file for your system. `which uv` gives the path for `UV`.
+**Start it by itself.**
 
-- Mac: copy `deploy/com.long-trade-system.quant.plist` to `~/Library/LaunchAgents/`, then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.long-trade-system.quant.plist`. The Mac must not go to sleep.
-- Linux: copy `deploy/quant.service` to `/etc/systemd/system/`, then run `sudo systemctl enable --now quant`.
+- Mac: run `deploy/mac.sh start`. The Mac may sleep. See [running it on your Mac](docs/mac-setup.md).
+- Linux: replace the words in capitals in `deploy/quant.service` (`which uv` gives the path for `UV`), copy it to `/etc/systemd/system/`, then run `sudo systemctl enable --now quant`.
 
 **Backups** are made every night in `data/backups` and kept for 30 days. They are on the same disk, so copy one elsewhere now and then. To go back to one, stop `quant run` and `quant serve`, then run `uv run quant restore data/backups/NAME`. The database it replaces is kept next to it. Do not copy the file by hand: leftover files of the old database would damage it.
 

@@ -1,20 +1,22 @@
-"""The summary that you get every Sunday."""
+"""The summary of the week, due every Sunday. A laptop that was asleep sends it later, but still about the same days."""
 import sqlite3
 from datetime import datetime, timedelta
 
 from quant_service.calendar import NEW_YORK, latest_complete_day, trading_days
 
 
-def weekly_summary(conn: sqlite3.Connection, now: datetime) -> tuple[str, str]:
-    """Subject and text about the last 7 days."""
-    since = (now - timedelta(days=7)).isoformat()
-    first_day = now.astimezone(NEW_YORK).date() - timedelta(days=6)
-    days = len(trading_days(first_day, latest_complete_day(now)))
-    scans = conn.execute("SELECT COUNT(*) FROM scans WHERE date >= ?", (first_day.isoformat(),)).fetchone()[0]
-    signals = conn.execute("SELECT action, is_trial, COUNT(*) AS n FROM signals WHERE created_at >= ? GROUP BY action, is_trial "
-                           "ORDER BY action, is_trial", (since,)).fetchall()
+def weekly_summary(conn: sqlite3.Connection, until: datetime) -> tuple[str, str]:
+    """Subject and text about the 7 days before `until`."""
+    since = (until - timedelta(days=7)).isoformat()
+    first_day, last_day = until.astimezone(NEW_YORK).date() - timedelta(days=6), latest_complete_day(until)
+    days = len(trading_days(first_day, last_day))
+    scans = conn.execute("SELECT COUNT(*) FROM scans WHERE date BETWEEN ? AND ?",
+                         (first_day.isoformat(), last_day.isoformat())).fetchone()[0]
+    signals = conn.execute("SELECT action, is_trial, COUNT(*) AS n FROM signals WHERE created_at >= ? AND created_at < ? "
+                           "GROUP BY action, is_trial ORDER BY action, is_trial", (since, until.isoformat())).fetchall()
     waiting = conn.execute("SELECT COUNT(*) FROM signals WHERE status = 'new'").fetchone()[0]
-    alerts = conn.execute("SELECT * FROM alerts WHERE opened_at >= ? OR fixed_at IS NULL ORDER BY id", (since,)).fetchall()
+    alerts = conn.execute("SELECT * FROM alerts WHERE (opened_at >= ? AND opened_at < ?) OR fixed_at IS NULL ORDER BY id",
+                          (since, until.isoformat())).fetchall()
     strategies = conn.execute("SELECT status, COUNT(*) AS n FROM strategy_versions GROUP BY status ORDER BY status").fetchall()
     open_alerts = sum(a["fixed_at"] is None for a in alerts)
     lines = [f"Scans finished: {scans} of {days} trading days",

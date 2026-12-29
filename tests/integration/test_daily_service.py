@@ -2,6 +2,7 @@
 import gzip
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -162,6 +163,43 @@ def test_the_weekly_summary_comes_on_sunday(conn, market, fake, tools, inbox):
         run_at(conn, market, tools, datetime(2024, 7, 7, 12, minute, tzinfo=UTC))  # 08:00 in New York.
     summary, = [text for subject, text in inbox.emails if "Weekly" in subject]
     assert "Scans finished: 4 of 4 trading days" in summary and "3 buy (trial)" in summary and "1 paper" in summary
+
+
+def test_a_mac_that_slept_on_sunday_sends_the_summary_later(conn, market, fake, tools, inbox):
+    """Asleep from Friday night to Tuesday. The summary is still about the week before that Sunday, and comes once."""
+    service_started(conn, NOW)
+    put_on(conn, ALWAYS)
+    deliver_prices(fake, date(2024, 7, 5))
+    run_at(conn, market, tools, NOW)
+    run_at(conn, market, tools, datetime(2024, 7, 6, 4, tzinfo=UTC))
+    deliver_prices(fake, date(2024, 7, 8))
+    for hour in (9, 10):
+        run_at(conn, market, tools, datetime(2024, 7, 9, hour, tzinfo=UTC))
+    summary, = [text for subject, text in inbox.emails if "Weekly" in subject]
+    assert "Scans finished: 4 of 4 trading days" in summary  # Monday 8 July belongs to the next one.
+    for hour in (9, 10):  # Closed for two weeks: only the newest summary comes.
+        run_at(conn, market, tools, datetime(2024, 7, 23, hour, tzinfo=UTC))
+    assert sum("Weekly" in subject for subject in inbox.subjects) == 2
+
+
+def test_a_new_service_sends_no_summary_about_the_time_before_it(conn, market, tools, inbox):
+    service_started(conn, datetime(2024, 7, 9, 8, tzinfo=UTC))
+    run_at(conn, market, tools, datetime(2024, 7, 9, 9, tzinfo=UTC))
+    assert not any("Weekly" in subject for subject in inbox.subjects)
+
+
+def test_every_job_runs_while_the_mac_is_kept_awake(conn, market, tools, monkeypatch):
+    awake, seen = [], []
+
+    @contextmanager
+    def kept_awake():
+        awake.append(True)
+        yield
+        awake.clear()
+    monkeypatch.setattr(worker, "kept_awake", kept_awake)
+    monkeypatch.setattr(worker, "_run", lambda *given: seen.append(bool(awake)))
+    run_at(conn, market, tools, NOW)
+    assert len(seen) >= 2 and all(seen) and not awake
 
 
 # The running program

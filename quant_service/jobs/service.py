@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from quant_service.config import Config
@@ -23,6 +23,9 @@ from quant_service.notifier.mailer import Mailer
 
 WORK_EVERY_SECONDS = 60
 CHECK_EVERY_SECONDS = 300
+SLEPT = timedelta(minutes=2)  # A pause that takes this much longer than planned means that the machine was asleep.
+WORK_AFTER_SLEEP_SECONDS = 60     # Wi-Fi needs a moment to come back.
+CHECK_AFTER_SLEEP_SECONDS = 300   # First the work gets a chance to catch up. Otherwise you get alerts about the sleep itself.
 log = logging.getLogger(__name__)
 
 
@@ -76,7 +79,8 @@ class Service:
         self._config, self._tools, self._clock, self._crash = config, tools, clock, crash
         self._stop = threading.Event()
         self._threads = [threading.Thread(target=self._repeat, args=step, name=step[0].__name__, daemon=True)
-                         for step in ((self._work, WORK_EVERY_SECONDS), (self._watch, CHECK_EVERY_SECONDS))]
+                         for step in ((self._work, WORK_EVERY_SECONDS, WORK_AFTER_SLEEP_SECONDS),
+                                      (self._watch, CHECK_EVERY_SECONDS, CHECK_AFTER_SLEEP_SECONDS))]
 
     def __enter__(self) -> "Service":
         with closing(connect(self._config.database)) as conn:
@@ -94,7 +98,7 @@ class Service:
             with closing(connect(self._config.database)) as conn:
                 service_stopped(conn, self._run_id, self._clock())
 
-    def _repeat(self, step: Callable[[sqlite3.Connection], None], seconds: int) -> None:
+    def _repeat(self, step: Callable[[sqlite3.Connection], None], seconds: int, after_sleep: int) -> None:
         try:
             with closing(connect(self._config.database)) as conn:
                 while not self._stop.is_set():
@@ -104,10 +108,20 @@ class Service:
                         if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                             raise
                         log.info("The database is busy with a large save. Trying again in %d seconds", seconds)
-                    self._stop.wait(seconds)
+                    self._rest(seconds, after_sleep)
         except Exception as error:  # Not raised again: this ends the whole program instead of one thread.
             log.error("The daily service stops because of an unexpected error: %s", trace(error))
             self._crash(1)
+
+    def _rest(self, seconds: int, after_sleep: int) -> None:
+        """Wait for the next turn. If the machine slept meanwhile, wait again until it has been awake for a moment."""
+        while not self._stop.is_set():
+            began = self._clock()
+            self._stop.wait(seconds)
+            if self._clock() - began <= timedelta(seconds=seconds) + SLEPT:
+                return
+            log.info("The machine was asleep. Going on in %d seconds", after_sleep)
+            seconds = after_sleep
 
     def _work(self, conn: sqlite3.Connection) -> None:
         heartbeat(conn, self._run_id, self._clock())

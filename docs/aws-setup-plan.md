@@ -1,12 +1,12 @@
 # Running the service on AWS: setup plan
 
-Status: on hold. On 2026-12-26 you decided to wait until you buy Sharadar's full history, and then start directly with the 8 GB server. Nothing has been created or bought. Check the prices again before you start. Parent document: [quant trading service design](quant-service-design.md).
+Status: on hold. On 2026-12-26 you decided to run the service [on your Mac](mac-setup.md) for about 3 months first, with the full history, and then start directly with the 8 GB server. Nothing has been created or bought. Check the prices again before you start. Parent document: [quant trading service design](quant-service-design.md).
 
 ## 1. The plan in one minute
 
 - Use **Amazon Lightsail** in the Dublin region (`eu-west-1`). It is AWS's simple server product: one monthly price includes the disk and the public address.
-- **When you buy the full history:** the 8 GB server, about **€55 a month** with backups and VAT.
-- **Until then:** no server and no cost. You can still run the service on your Mac.
+- **After the 3 months on your Mac:** the 8 GB server, about **€55 a month** with backups and VAT.
+- **Until then:** no server and no cost.
 - The status page stays private. You open it through an SSH connection from your Mac.
 
 ## 2. Server size

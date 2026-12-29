@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- macOS: starts the daily service at login and again if it stops. Replace PROJECT and UV first, see the README. -->
+<!-- macOS: starts the daily service when you log in, and again if it stops. deploy/mac.sh fills in the folder and installs this. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.long-trade-system.quant</string>
   <key>ProgramArguments</key>
-  <array><string>UV</string><string>run</string><string>quant</string><string>run</string></array>
+  <array><string>PROJECT/.venv/bin/quant</string><string>run</string></array>
   <key>WorkingDirectory</key><string>PROJECT</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>60</integer>
+  <!-- Seconds to stop by itself, so that a restart of the Mac does not look like a crash. -->
+  <key>ExitTimeOut</key><integer>60</integer>
   <key>StandardOutPath</key><string>PROJECT/data/service.log</string>
   <key>StandardErrorPath</key><string>PROJECT/data/service.log</string>
 </dict>

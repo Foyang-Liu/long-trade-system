@@ -221,14 +221,13 @@ Decided on 2026-12-25:
 | Trial signals | Sent to you, marked "trial" |
 | Portfolio total | US dollars |
 | Messages | Email |
-| Where it runs | A machine that is on 24 hours: a cloud server or a Mac mini |
+| Where it runs | Your MacBook Air for about 3 months, then AWS (decided on 2026-12-26). See [running it on your Mac](mac-setup.md) |
 | Loss limit for early alerts | 50% below your average buy price |
 
 Still open:
 
 | Decision | Why it matters |
 |---|---|
-| Cloud server or Mac mini | The design works on both. Needed before phase 2, when the daily run starts |
 | Pass marks for the backtest, and the paper trial length | Decide how strict the path to live is. Proposed values are in the [service design](quant-service-design.md), section 2.7 |
 
 ## Sources
