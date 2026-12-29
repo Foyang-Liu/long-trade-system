@@ -19,7 +19,7 @@ class EmailFailed(Exception):
 
 
 class Mailer(Protocol):
-    def send(self, subject: str, text: str) -> None: ...
+    def send(self, subject: str, text: str) -> object: ...
 
 
 class SmtpMailer:
@@ -40,18 +40,21 @@ class SmtpMailer:
                 server.login(settings.user, settings.password)
                 server.send_message(message)
         except UnicodeError:  # Its message shows a character of the password.
-            raise EmailFailed("SMTP_HOST, SMTP_USER or SMTP_PASSWORD in .env contains a special character. A copied password often "
-                              "has special spaces: type the spaces again, or leave them out") from None
+            raise EmailFailed("SMTP_HOST, SMTP_USER or SMTP_PASSWORD in .env contains a special character. A copied "
+                              "password often has special spaces: type the spaces again, or leave them out") from None
         except ssl.SSLCertVerificationError:  # Also a ValueError in Python, so never catch that here.
-            raise EmailFailed("The mail server's security certificate could not be verified, so nothing was sent. Check SMTP_HOST "
-                              "in .env, and the date and time of this computer") from None
+            raise EmailFailed("The mail server's security certificate could not be verified, so nothing was sent. "
+                              "Check SMTP_HOST in .env, and the date and time of this computer") from None
         except smtplib.SMTPAuthenticationError:
-            raise EmailFailed("The mail server refused the user name or password. Check SMTP_USER and SMTP_PASSWORD in .env") from None
+            raise EmailFailed("The mail server refused the user name or password. Check SMTP_USER and SMTP_PASSWORD "
+                              "in .env") from None
         except smtplib.SMTPServerDisconnected:  # Gmail does this when the password is not an app password.
-            raise EmailFailed("The mail server ended the connection. Check SMTP_USER and SMTP_PASSWORD in .env first: Gmail needs an "
-                              "app password, not your normal one. If they are right, check SMTP_HOST and SMTP_PORT") from None
+            raise EmailFailed("The mail server ended the connection. Check SMTP_USER and SMTP_PASSWORD in .env first: "
+                              "Gmail needs an app password, not your normal one. If they are right, check SMTP_HOST "
+                              "and SMTP_PORT") from None
         except smtplib.SMTPNotSupportedError:
-            raise EmailFailed("The mail server offers no encrypted sign-in. Check SMTP_HOST and SMTP_PORT in .env") from None
+            raise EmailFailed("The mail server offers no encrypted sign-in. "
+                              "Check SMTP_HOST and SMTP_PORT in .env") from None
         except (smtplib.SMTPException, OSError) as error:  # The full message could contain addresses.
             raise EmailFailed(f"The email could not be sent ({type(error).__name__}). Check SMTP_HOST, SMTP_PORT and "
                               "the internet connection") from None
@@ -77,10 +80,12 @@ class FolderMailer:
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
 
-    def send(self, subject: str, text: str) -> None:
+    def send(self, subject: str, text: str) -> Path:
         number = len(list(self.folder.glob("*.txt"))) + 1
         name = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:60]
-        (self.folder / f"{number:03}-{name}.txt").write_text(f"Subject: {subject}\n\n{text}")
+        path = self.folder / f"{number:03}-{name}.txt"
+        path.write_text(f"Subject: {subject}\n\n{text}")
+        return path
 
 
 def send_email(conn: sqlite3.Connection, mailer: Mailer, subject: str, text: str, now: datetime) -> bool:
@@ -91,7 +96,8 @@ def send_email(conn: sqlite3.Connection, mailer: Mailer, subject: str, text: str
     except EmailFailed as error:
         problem = str(error)
     with conn:
-        conn.execute("INSERT INTO emails (subject, tried_at, error) VALUES (?, ?, ?)", (subject, now.isoformat(), problem))
+        conn.execute("INSERT INTO emails (subject, tried_at, error) VALUES (?, ?, ?)",
+                     (subject, now.isoformat(), problem))
     return problem is None
 
 

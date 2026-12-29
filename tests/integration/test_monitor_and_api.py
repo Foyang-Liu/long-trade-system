@@ -61,7 +61,7 @@ def test_data_status_lists_runs_and_issues(conn, config, provider, client, fake)
 
 
 def test_health(client):
-    assert client.get("/v1/health").json() == {"status": "ok"}
+    assert client.get("/v1/health").json() == {"status": "ok", "is_practice": False}
 
 
 @pytest.mark.parametrize("coverage, expected", [(0.985, "warning"), (0.99, "ok"), (1, "ok")])

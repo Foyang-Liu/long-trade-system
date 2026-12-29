@@ -63,6 +63,9 @@ service:
 
 # Limits for the AI agents. The service refuses a run that could go over the month's budget.
 agents:
-  monthly_budget_usd: 40
-  review_budget_usd: 3          # the most one review may cost
+  review_signals: true          # false: signals are emailed at once, without the Trader's review
+  model: claude-haiku-5-5       # for the 3-month test. Prices of the models: agents/budget.py
+  effort: high                  # how much it thinks: low, medium, high, xhigh or max
+  monthly_budget_usd: 10        # claude-opus-5-6 needs about 40
+  review_budget_usd: 0.5        # the most one review may cost. claude-opus-5-6 needs about 3
   run_minutes: 15               # a run without a result after this counts as failed

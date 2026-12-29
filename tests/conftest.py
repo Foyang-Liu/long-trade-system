@@ -51,9 +51,12 @@ def config(tmp_path: Path) -> Config:
                   trial=TrialMarks(months_on_paper=6, positions_held_3_months=10, range_confidence=0.95,
                                    worst_fall_compared_with_backtest=1.5, months_behind_index=24),
                   signals=SignalSettings(expire_after_trading_days=10, reminder_months=1),
-                  service=ServiceSettings(retry_data_minutes=30, retry_data_times=6, crash_tries=3, keep_backups_days=30),
-                  agents=AgentSettings(monthly_budget_usd=40, review_budget_usd=3, run_minutes=15),
-                  keys=Keys(owner="owner-key-only-for-the-tests-0000000", trader="trader-key-only-for-the-tests-000000"))
+                  service=ServiceSettings(retry_data_minutes=30, retry_data_times=6, crash_tries=3,
+                                          keep_backups_days=30),
+                  agents=AgentSettings(model="claude-opus-5-6", effort="medium", monthly_budget_usd=40,
+                                       review_budget_usd=3, run_minutes=15),
+                  keys=Keys(owner="owner-key-only-for-the-tests-0000000",
+                            trader="trader-key-only-for-the-tests-000000"))
 
 
 @pytest.fixture
@@ -100,8 +103,10 @@ def market(fake, full_config, provider, conn):
     fake.tables["funds"] = [price("SPY", d, 400 + i / 10 - 3 * (i % 7 == 0)) for i, d in enumerate(days)]
     fake.tables["actions"] = [{"date": "2023-03-01", "action": "split", "ticker": "S00", "value": "4"},
                               {"date": "2023-10-02", "action": "delisted", "ticker": "S01", "value": "5"}]
-    quarters = [("2020-08-10", "2020-06-30"), ("2021-02-10", "2020-12-31"), ("2021-08-10", "2021-06-30"), ("2022-02-10", "2021-12-31"),
-                ("2022-08-10", "2022-06-30"), ("2023-02-10", "2022-12-31"), ("2023-08-10", "2023-06-30"), ("2024-02-12", "2023-12-31")]
+    quarters = [("2020-08-10", "2020-06-30"), ("2021-02-10", "2020-12-31"), ("2021-08-10", "2021-06-30"),
+                ("2022-02-10", "2021-12-31"),
+                ("2022-08-10", "2022-06-30"), ("2023-02-10", "2022-12-31"), ("2023-08-10", "2023-06-30"),
+                ("2024-02-12", "2023-12-31")]
     fake.tables["fundamentals"] = [report(t, filed, period, dimension="ART", netinc=float(random.normal(80, 60)))
                                    for t in TICKERS for filed, period in quarters]
     update(conn, full_config, provider, NOW)

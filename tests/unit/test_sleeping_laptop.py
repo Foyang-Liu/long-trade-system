@@ -6,8 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from quant_service.jobs import awake
-from quant_service.jobs.awake import kept_awake
-from quant_service.jobs.service import Service
+from quant_service.jobs.awake import kept_awake, rest
 
 START = datetime(2024, 7, 2, 22, tzinfo=UTC)
 
@@ -31,12 +30,10 @@ class Naps:
     ([timedelta(minutes=2)], [60]),                               # A busy machine is not a sleeping one.
     ([timedelta(hours=9)], [60, 300]),
     ([timedelta(hours=1), timedelta(hours=8)], [60, 300, 300])])  # Awake for only a moment in between.
-def test_after_a_sleep_the_service_waits_until_the_machine_is_really_back(config, naps, waits):
+def test_after_a_sleep_the_service_waits_until_the_machine_is_really_back(naps, waits):
     clock = Naps(*naps)
-    service = Service(config, tools=None, clock=lambda: clock.now)
-    service._stop = clock
-    service._rest(60, after_sleep=300)
-    assert clock.waits == waits
+    slept = rest(clock, lambda: clock.now, 60, after_sleep=300)
+    assert clock.waits == waits and slept == (len(waits) > 1)
 
 
 @pytest.fixture

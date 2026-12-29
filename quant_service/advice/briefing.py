@@ -1,4 +1,5 @@
-"""The facts that an agent starts from. Percentages and ratios only: no dollar amounts of what you own, and no price history.
+"""The facts that an agent starts from. Percentages and ratios only: no dollar amounts of what you own, and no price
+history.
 
 See docs/agents-design.md, sections 3.3 and 8.
 """
@@ -18,10 +19,11 @@ from quant_service.rules.factors import FACTORS, FactorData
 from quant_service.scanner.model import performance
 
 MONTHS, QUARTERS = 12, 8
+SIMILAR_STOCKS, TURNOVER_DAYS = 5, 60
 MAX_SECTOR_SHARE = 0.3
 FEWEST_STOCKS = 5  # With fewer, almost every sector is above the limit, so it would say nothing.
-BACKTEST = ("start", "end", "is_short", "yearly_return", "index_yearly_return", "total_return", "index_total_return", "worst_fall",
-            "index_worst_fall", "closed_trades", "profitable_closed_trades")
+BACKTEST = ("start", "end", "is_short", "yearly_return", "index_yearly_return", "total_return", "index_total_return",
+            "worst_fall", "index_worst_fall", "closed_trades", "profitable_closed_trades")
 
 
 def signal_briefing(conn: sqlite3.Connection, signal: dict, now: datetime) -> dict:
@@ -33,6 +35,7 @@ def signal_briefing(conn: sqlite3.Connection, signal: dict, now: datetime) -> di
         "signal": {**{name: signal[name] for name in keep}, "facts": facts},
         "strategy": _strategy(conn, signal["version_id"]) if signal["version_id"] else None,
         "stock": stock_summary(conn, instrument_id, date.fromisoformat(signal["date"])),
+        "similar_stocks": similar_stocks(conn, instrument_id, date.fromisoformat(signal["date"])),
         "holdings": holdings(conn, today),
         "concentration": concentration(conn, instrument_id, today) if signal["action"] == "buy" else None,
         "earlier_reviews": reviews_of_stock(conn, instrument_id),
@@ -41,7 +44,8 @@ def signal_briefing(conn: sqlite3.Connection, signal: dict, now: datetime) -> di
 
 def stock_summary(conn: sqlite3.Connection, instrument_id: int, as_of: date) -> dict:
     """Factors, the change in each of the last 12 months, and ratios from the last 8 quarters."""
-    row = conn.execute("SELECT id, symbol, name, sector, kind, delisted_on, delist_reason FROM instruments WHERE id = ?",
+    row = conn.execute("SELECT id, symbol, name, sector, kind, delisted_on, delist_reason FROM instruments "
+                       "WHERE id = ?",
                        (instrument_id,)).fetchone()
     stock = dict(row)
     if stock["delisted_on"] and stock["delisted_on"] > as_of.isoformat():
@@ -55,9 +59,27 @@ def stock_summary(conn: sqlite3.Connection, instrument_id: int, as_of: date) -> 
         "monthly_changes": _monthly_changes(data) if has_prices else [],
         "quarters": _quarters(view.fundamentals([instrument_id])),
         "open_data_problems": [dict(issue) for issue in conn.execute(
-            "SELECT date, check_name FROM data_issues WHERE instrument_id = ? AND resolved_at IS NULL AND (date IS NULL OR date <= ?) "
-            "ORDER BY date DESC LIMIT 20", (instrument_id, as_of.isoformat()))],
+            "SELECT date, check_name FROM data_issues WHERE instrument_id = ? AND resolved_at IS NULL AND (date IS "
+            "NULL OR date <= ?) ORDER BY date DESC LIMIT 20", (instrument_id, as_of.isoformat()))],
     }
+
+
+def similar_stocks(conn: sqlite3.Connection, instrument_id: int, as_of: date) -> list[dict]:
+    """Allowed stocks of the same sector whose trading volume in dollars is closest. An agent may look these up to
+    compare."""
+    view = DataView(conn, as_of)
+    allowed = {*view.universe(), instrument_id}
+    sector = conn.execute("SELECT sector FROM instruments WHERE id = ?", (instrument_id,)).fetchone()[0]
+    stocks = {row["id"]: dict(row) for row in conn.execute("SELECT id, symbol, name FROM instruments WHERE sector = ?",
+                                                           (sector,))
+              if row["id"] in allowed}
+    prices = view.prices(stocks, TURNOVER_DAYS)
+    averages = (prices.close * prices.volume).groupby(prices.instrument_id).mean()
+    turnover = {int(i): value for i, value in averages.items() if value > 0}
+    own = turnover.pop(instrument_id, None)
+    if own is None:
+        return []
+    return [stocks[i] for i in sorted(turnover, key=lambda i: (abs(math.log(turnover[i] / own)), i))[:SIMILAR_STOCKS]]
 
 
 def _monthly_changes(data: FactorData) -> list[dict]:
@@ -102,14 +124,17 @@ def concentration(conn: sqlite3.Connection, instrument_id: int, today: date) -> 
     owned = portfolio(conn, today)
     sectors = dict(conn.execute("SELECT id, sector FROM instruments"))
     sector, count = sectors[instrument_id], len(owned.stocks)
-    result = {"sector": sector, "share_after_buying": None, "limit": MAX_SECTOR_SHARE, "too_concentrated": None}
+    result = {"sector": sector, "share_after_buying": None, "limit": MAX_SECTOR_SHARE,
+              "stocks_after_buying": len({stock.instrument_id for stock in owned.stocks} | {instrument_id}),
+              "applies_from_stocks": FEWEST_STOCKS,
+              "too_concentrated": None}
     if sector is None or (count and not owned.value):
         return result
     average = owned.value / count if count else 1
     same = sum(stock.value for stock in owned.stocks if sectors[stock.instrument_id] == sector)
     share = (same + average) / ((owned.value or 0) + average)
-    stocks_after = len({stock.instrument_id for stock in owned.stocks} | {instrument_id})
-    return {**result, "share_after_buying": share, "too_concentrated": stocks_after >= FEWEST_STOCKS and share > MAX_SECTOR_SHARE}
+    return {**result, "share_after_buying": share, "too_concentrated": result["stocks_after_buying"] >= FEWEST_STOCKS
+            and share > MAX_SECTOR_SHARE}
 
 
 def _strategy(conn: sqlite3.Connection, version_id: int) -> dict:

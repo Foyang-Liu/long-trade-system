@@ -10,5 +10,14 @@ class BudgetUsedUp(Refused):
     code = "BUDGET_USED_UP"
 
 
+class AlreadyDone(Refused):
+    code = "ALREADY_DONE"
+
+
+class TriedEnough(Refused):
+    """More tries would only cost more."""
+    code = "TRIED_ENOUGH"
+
+
 class ReviewInvalid(Exception):
     """The review does not fit the signal. The message says what to change."""

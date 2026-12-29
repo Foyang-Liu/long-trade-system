@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from quant_service.calendar import NEW_YORK
-from quant_service.config import Config, load_config
+from quant_service.config import PORT, PRACTICE_PORT, Config, load_config
 from quant_service.db import connect
 from quant_service.portfolio import Preference
 from quant_service.rules.engine import Side
@@ -33,7 +33,8 @@ def _parser() -> argparse.ArgumentParser:
     # Every day
     for name, run, text in (("run", _run, "start the daily service: scans, emails, checks and the web pages"),
                             ("serve", _serve, "start only the web pages and the API")):
-        add(name, run, text).add_argument("--port", type=int, default=8321)
+        add(name, run, text).add_argument("--port", type=int, help=f"{PORT} if you leave this out, or {PRACTICE_PORT} "
+                                                                   "with --practice")
     add("keys", _create_keys, "make the keys for the web pages and the AI agents, if there are none yet")
     add("daily", _daily, "download, scan and send now, if that was not done yet")
     add("update", _update, "only download new market data")
@@ -49,7 +50,8 @@ def _parser() -> argparse.ArgumentParser:
     skip.add_argument("signal", type=int)
     skip.add_argument("--reason", required=True)
     for side in Side:
-        trade = add(side, _trade, f"record that you {'bought' if side == Side.BUY else 'sold'} a stock. This places no order")
+        trade = add(side, _trade, f"record that you {'bought' if side == Side.BUY else 'sold'} a stock. This places "
+                                  "no order")
         trade.add_argument("symbol")
         trade.add_argument("shares", type=float)
         trade.add_argument("price", type=float, help="per share, in US dollars")
@@ -59,13 +61,15 @@ def _parser() -> argparse.ArgumentParser:
     add("void", _void, "cancel a trade that was recorded by mistake").add_argument("trade", type=int)
     add("trades", _trades, "list your trades")
     add("portfolio", _portfolio, "show what you hold")
-    for name, text in ((Preference.WATCH, "also scan this stock if it is not on the allowed list"), (Preference.BLOCK, "never send buy signals for this stock"),
+    for name, text in ((Preference.WATCH, "also scan this stock if it is not on the allowed list"),
+                       (Preference.BLOCK, "never send buy signals for this stock"),
                        ("forget", "undo watch or block")):
         add(name, _preference, text).add_argument("symbol")
     # Research
     for name, run, text in (("backtest", _backtest, "test a rule on past data"),
                             ("train", _strategies, "find good values for a rule, and test them on unseen years"),
-                            ("practice", _practice, "play the last weeks day by day on a copy, to see what the daily service does")):
+                            ("practice", _practice, "play the last weeks day by day on a copy, to see what the daily "
+                                                    "service does")):
         command = add(name, run, text)
         command.add_argument("rule", type=Path, help=rule_help)
     command.add_argument("--days", type=int, default=120, help="trading days to play")
@@ -95,13 +99,15 @@ def main() -> None:
 
 
 # Commands that only look at, or change, the practice copy. The others download, send or train.
-PRACTICE_COMMANDS = {"serve", "signals", "skip", "void", "trades", "portfolio", "strategies", "forget", *Side, *Preference}
+PRACTICE_COMMANDS = {"serve", "signals", "skip", "void", "trades", "portfolio", "strategies", "forget", *Side,
+                     *Preference}
 
 
 # Every day
 
 def _run(config: Config, args: argparse.Namespace) -> None:
-    from quant_service.jobs.service import AlreadyRunning, Service, only_one
+    from quant_service.jobs.service import Service, only_one
+    from quant_service.lock import AlreadyRunning
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", force=True)
     # When the operating system stops the service, end normally, so that it does not count as a crash.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -119,18 +125,21 @@ def _serve(config: Config, args: argparse.Namespace) -> None:
     import uvicorn
 
     from quant_service.api.app import create_app
-    print(f"Status page: http://localhost:{args.port}/status", flush=True)
+    port = args.port or (PRACTICE_PORT if config.is_practice else PORT)
+    print(f"Status page: http://localhost:{port}/status", flush=True)
     if config.keys.owner is None:
         print("You cannot log in to the web pages yet. Stop this, run 'quant keys', and start again.", flush=True)
-    uvicorn.run(create_app(config), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(create_app(config), host="127.0.0.1", port=port, log_level="warning")
 
 
 def _create_keys(config: Config, args: argparse.Namespace) -> None:
-    from quant_service.config import create_keys
+    from quant_service.config import AGENTS_ENV, create_keys, share_trader_key
     created = create_keys(Path.cwd())
+    if share_trader_key(Path.cwd()):
+        print(f"The Trader's key is now also in {AGENTS_ENV}, the only file with secrets that the AI agents read")
     print(f"New in the file .env: {' and '.join(created)}. If the service is running, start it again" if created
           else "Your keys are already in the file .env. For new ones, empty them there first")
-    print("To log in, open http://localhost:8321/login and paste the value of OWNER_KEY")
+    print(f"To log in, open http://localhost:{PORT}/login and paste the value of OWNER_KEY")
 
 
 def _tools(config: Config) -> "Tools":
@@ -144,7 +153,8 @@ def _update(config: Config, args: argparse.Namespace) -> None:
     from quant_service.ingestion.load import update
     from quant_service.ingestion.quality import LowCoverage
     from quant_service.ingestion.sharadar import ProviderError
-    from quant_service.jobs.service import AlreadyRunning, only_one
+    from quant_service.jobs.service import only_one
+    from quant_service.lock import AlreadyRunning
     try:
         with only_one(config.database):
             update(connect(config.database), config, _tools(config).provider)
@@ -155,7 +165,8 @@ def _update(config: Config, args: argparse.Namespace) -> None:
 
 def _daily(config: Config, args: argparse.Namespace) -> None:
     from quant_service.jobs import queue, worker
-    from quant_service.jobs.service import AlreadyRunning, only_one, work
+    from quant_service.jobs.service import only_one, work
+    from quant_service.lock import AlreadyRunning
     conn, now = connect(config.database), datetime.now(UTC)
     key = worker.daily_key(worker.due_day(now))
     try:
@@ -189,7 +200,8 @@ def _seen(config: Config, args: argparse.Namespace) -> None:
 
 
 def _restore(config: Config, args: argparse.Namespace) -> None:
-    from quant_service.jobs.service import AlreadyRunning, only_one
+    from quant_service.jobs.service import only_one
+    from quant_service.lock import AlreadyRunning
     from quant_service.monitor.backup import BackupUnusable, restore
     try:
         with only_one(config.database):
@@ -219,8 +231,8 @@ def _signals(config: Config, args: argparse.Namespace) -> None:
     signals = list_signals(connect(config.database), "new")
     for s in signals:
         close = f"{s['facts']['close']:,.2f} USD" if s["facts"].get("close") is not None else "no price"
-        print(f"{s['id']:5} {s['date']} {s['action']:4} {s['symbol']:6} {close:>14}  {s['strategy_id'] or 'early warning'}"
-              f"{' (trial)' if s['is_trial'] else ''}, until {s['expires_on']}")
+        print(f"{s['id']:5} {s['date']} {s['action']:4} {s['symbol']:6} {close:>14}  "
+              f"{s['strategy_id'] or 'early warning'}{' (trial)' if s['is_trial'] else ''}, until {s['expires_on']}")
     if not signals:
         print("No open signals")
 
@@ -244,12 +256,15 @@ def _trade(config: Config, args: argparse.Namespace) -> None:
     from quant_service.scanner.signals import list_signals
     conn, now = connect(config.database), datetime.now(UTC)
     fee = config.backtest.broker_fee_usd if args.fee is None else args.fee
-    number = _portfolio_errors(lambda: record_trade(conn, args.symbol, Side(args.command), args.shares, args.price, fee, now, args.date, args.signal))
-    print(f"Trade {number} is saved: {args.command} {args.shares:g} {args.symbol.upper()} at {args.price:,.2f} USD, fee {fee:g} USD")
-    matching = [s["id"] for s in list_signals(conn, "new") if s["symbol"] == args.symbol.upper() and s["action"] == args.command]
+    number = _portfolio_errors(lambda: record_trade(conn, args.symbol, Side(args.command), args.shares, args.price, fee,
+                                                    now, args.date, args.signal))
+    print(f"Trade {number} is saved: {args.command} {args.shares:g} {args.symbol.upper()} at {args.price:,.2f} USD, "
+          f"fee {fee:g} USD")
+    matching = [s["id"] for s in list_signals(conn, "new") if s["symbol"] == args.symbol.upper()
+                and s["action"] == args.command]
     if args.signal is None and matching:
-        print(f"There is an open signal for this: {matching[0]}. If you followed it, run 'quant void {number}' and record the trade "
-              f"again with --signal {matching[0]}")
+        print(f"There is an open signal for this: {matching[0]}. If you followed it, run 'quant void {number}' and "
+              f"record the trade again with --signal {matching[0]}")
 
 
 def _void(config: Config, args: argparse.Namespace) -> None:
@@ -261,8 +276,8 @@ def _void(config: Config, args: argparse.Namespace) -> None:
 def _trades(config: Config, args: argparse.Namespace) -> None:
     from quant_service.portfolio.trades import list_trades
     for t in list_trades(connect(config.database)):
-        print(f"{t['id']:5} {t['traded_on']} {t['side']:4} {t['shares']:g} {t['symbol']} at {t['price']:,.2f} USD, fee {t['fees']:g} USD"
-              f"{', voided' if t['voided_at'] else ''}")
+        print(f"{t['id']:5} {t['traded_on']} {t['side']:4} {t['shares']:g} {t['symbol']} at {t['price']:,.2f} USD, "
+              f"fee {t['fees']:g} USD{', voided' if t['voided_at'] else ''}")
 
 
 def _portfolio(config: Config, args: argparse.Namespace) -> None:
@@ -272,16 +287,18 @@ def _portfolio(config: Config, args: argparse.Namespace) -> None:
     def dollars(value: float | None) -> str:
         return "not known" if value is None else f"{value:,.2f} USD"
     for s in result.stocks:
-        print(f"{s.symbol:6} {s.shares:g} shares since {s.opened_on}, value {dollars(s.value)}, gain {dollars(s.gain)}. "
-              f"Normal sale from {s.earliest_normal_sell}. {s.strategy or 'Your own idea'}")
-    print(f"Total value {dollars(result.value)}, gain {dollars(result.gain)}. Gain on what you sold: {dollars(result.realized_gain)}")
+        print(f"{s.symbol:6} {s.shares:g} shares since {s.opened_on}, value {dollars(s.value)}, gain "
+              f"{dollars(s.gain)}. Normal sale from {s.earliest_normal_sell}. {s.strategy or 'Your own idea'}")
+    print(f"Total value {dollars(result.value)}, gain {dollars(result.gain)}. Gain on what you sold: "
+          f"{dollars(result.realized_gain)}")
 
 
 def _preference(config: Config, args: argparse.Namespace) -> None:
     from quant_service.portfolio.journal import set_preference
     mode = None if args.command == "forget" else Preference(args.command)
     symbol = _portfolio_errors(lambda: set_preference(connect(config.database), args.symbol, mode))
-    print(f"{symbol}: {({Preference.WATCH: 'watched', Preference.BLOCK: 'blocked'}[mode]) if mode else 'no preference'}")
+    state = {Preference.WATCH: "watched", Preference.BLOCK: "blocked"}[mode] if mode else "no preference"
+    print(f"{symbol}: {state}")
 
 
 # Research

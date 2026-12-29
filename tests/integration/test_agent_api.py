@@ -19,10 +19,13 @@ from quant_service.portfolio.trades import record_trade
 from quant_service.scanner.signals import get_signal, list_signals
 
 RULE = make_rule(buy_when={"all": [{"factor": "price_vs_avg_200d", "op": ">", "value": -10}]}, max_positions=2,
-                 sell_when={"any": [{"factor": "price_vs_avg_200d", "op": "<", "value": -10}]}, rank_by="price_vs_avg_200d")
-RESULT = {"status": "done", "input_tokens": 70000, "cached_tokens": 480000, "output_tokens": 10000, "searches": 4, "cost_usd": 0.7}
+                 sell_when={"any": [{"factor": "price_vs_avg_200d", "op": "<", "value": -10}]},
+                 rank_by="price_vs_avg_200d")
+RESULT = {"status": "done", "input_tokens": 70000, "cached_tokens": 480000, "output_tokens": 10000, "searches": 4,
+          "cost_usd": 0.7}
 RUN = {"key": "review:1", "model": "claude-opus-5-6", "prompt_version": "1"}
-REVIEW = {"verdict": "buy", "summary": "The <b>trend</b> goes on.", "reasons_for": [{"text": "Orders grew.", "source": "https://www.sec.gov/a"}],
+REVIEW = {"verdict": "buy", "summary": "The <b>trend</b> goes on.",
+          "reasons_for": [{"text": "Orders grew.", "source": "https://www.sec.gov/a"}],
           "reasons_against": [{"text": "One large customer."}], "would_prove_it_wrong": "Orders fall."}
 
 
@@ -51,7 +54,8 @@ def test_from_event_to_review(conn, agent, market):
     review = {**REVIEW, "run_id": run.json()["id"]}
     saved = agent.post(f"/v1/signals/{signal_id}/review", json=review)
     assert saved.status_code == 201 and saved.json()["verdict"] == "buy"
-    assert agent.post(f"/v1/signals/{signal_id}/review", json=review).json() == saved.json()  # The answer was lost: asking again is safe.
+    # The answer was lost: asking again is safe.
+    assert agent.post(f"/v1/signals/{signal_id}/review", json=review).json() == saved.json()
     assert agent.post(f"/v1/agent-runs/{run.json()['id']}/finish", json=RESULT).json()["cost_usd"] == 0.7
     assert agent.post(f"/v1/events/{event['id']}/confirm").json()["status"] == "confirmed"
     assert event["id"] not in [e["id"] for e in agent.get("/v1/events", params={"status": "pending"}).json()]
@@ -64,7 +68,8 @@ def test_from_event_to_review(conn, agent, market):
 
 def test_each_side_sees_and_confirms_only_its_own_events(conn, agent, market):
     yours = owner(market).get("/v1/events").json()
-    assert {e["recipient"] for e in yours} == {"owner"} and {e["recipient"] for e in agent.get("/v1/events").json()} == {"trader"}
+    assert {e["recipient"] for e in yours} == {"owner"} and {e["recipient"]
+                                                             for e in agent.get("/v1/events").json()} == {"trader"}
     assert agent.post(f"/v1/events/{yours[0]['id']}/confirm").status_code == 404
     assert owner(market).get("/v1/events").json() == yours
 
@@ -85,12 +90,14 @@ def test_a_review_needs_its_own_running_run(conn, agent, signals):
 def test_bad_answers_are_refused_and_not_saved(conn, agent, signals):
     number = signals[0]["id"]
     run = agent.post("/v1/agent-runs", json={**RUN, "key": f"review:{number}"}).json()["id"]
-    for changes in ({"verdict": "sell"}, {"verdict": "skip"}, {"reasons_against": []}, {"verdict": "skip", "skip_reason": "too_concentrated"}):
+    for changes in ({"verdict": "sell"}, {"verdict": "skip"}, {"reasons_against": []},
+                    {"verdict": "skip", "skip_reason": "too_concentrated"}):
         answer = agent.post(f"/v1/signals/{number}/review", json={**REVIEW, "run_id": run, **changes})
         assert answer.status_code == 422 and answer.json()["error"]["code"] == "REQUEST_INVALID"
     conn.execute("UPDATE signals SET status = 'expired'")
     conn.commit()
-    assert "expired" in agent.post(f"/v1/signals/{number}/review", json={**REVIEW, "run_id": run}).json()["error"]["message"]
+    assert "expired" in agent.post(f"/v1/signals/{number}/review",
+                                   json={**REVIEW, "run_id": run}).json()["error"]["message"]
     assert conn.execute("SELECT COUNT(*) FROM trader_reviews").fetchone()[0] == 0
 
 
@@ -171,14 +178,18 @@ def test_a_sell_briefing_leaves_out_your_purchase_price(conn, market, signals):
     signal = {**get_signal(conn, signals[0]["id"]), "action": "sell",
               "facts": {"close": 50.0, "average_price": 98.7654, "gain": -0.49, "bought_on": "2024-01-02"}}
     briefing = signal_briefing(conn, signal, NOW)
-    assert briefing["signal"]["facts"] == {"close": 50.0, "gain": -0.49, "bought_on": "2024-01-02"} and briefing["concentration"] is None
+    assert briefing["signal"]["facts"] == {"close": 50.0, "gain": -0.49,
+                                           "bought_on": "2024-01-02"} and briefing["concentration"] is None
 
 
 def test_only_training_results_are_shown_not_the_final_test(conn, market, signals):
-    conn.execute("INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, summary, started_at) "
-                 "VALUES (1, 'final', 0, 'done', 'x', '{}', '{\"start\": \"FINAL\", \"worst_fall\": -0.99}', '2024-01-01')")
+    conn.execute("INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, summary, "
+                 "started_at) VALUES (1, 'final', 0, 'done', 'x', '{}', "
+                 "'{\"start\": \"FINAL\", \"worst_fall\": -0.99}', "
+                 "'2024-01-01')")
     strategy = signal_briefing(conn, get_signal(conn, signals[0]["id"]), NOW)["strategy"]
-    assert strategy["backtest"]["start"] == "2020-01-01" and strategy["backtest"]["worst_fall"] == -0.2 and "FINAL" not in json.dumps(strategy)
+    assert strategy["backtest"]["start"] == "2020-01-01" and strategy["backtest"]["worst_fall"] == -0.2
+    assert "FINAL" not in json.dumps(strategy)
     assert strategy["model_portfolio"]["change"] == 0  # It opened that day.
 
 
@@ -190,7 +201,8 @@ def stocks(conn, config, provider, fake):
             for name in ("open", "high", "low", "close", "closeunadj", "closeadj"):
                 row[name] *= 2
     fake.tables["fundamentals"] += [
-        report("BBB", "2023-05-10", "2023-03-31"), report("BBB", "2024-05-10", "2024-03-31", revenue=1500, gp=600, netinc=-150, equity=-1),
+        report("BBB", "2023-05-10", "2023-03-31"), report("BBB", "2024-05-10", "2024-03-31", revenue=1500, gp=600,
+                                                          netinc=-150, equity=-1),
         report("BBB", "2024-06-20", "2024-03-31", revenue=2000, gp=500, netinc=-100, equity=1400)]
     update(conn, config, provider, NOW)
     return conn
@@ -203,16 +215,19 @@ def instrument(conn, symbol):
 def test_month_end_changes_and_quarterly_ratios(stocks):
     summary = stock_summary(stocks, instrument(stocks, "BBB"), date(2024, 6, 28))
     changes = {m["month"]: m["change"] for m in summary["monthly_changes"]}
-    assert len(changes) == 12 and changes["2024-05"] == pytest.approx(1) and changes["2024-04"] == changes["2024-06"] == pytest.approx(0)
+    assert len(changes) == 12 and changes["2024-05"] == pytest.approx(1)
+    assert changes["2024-04"] == changes["2024-06"] == pytest.approx(0)
     newest, year_ago = summary["quarters"]
-    assert newest == {"period_end": "2024-03-31", "published": "2024-06-20", "revenue_growth_1y": pytest.approx(1), "gross_margin": 0.25,
+    assert newest == {"period_end": "2024-03-31", "published": "2024-06-20", "revenue_growth_1y": pytest.approx(1),
+                      "gross_margin": 0.25,
                       "net_margin": -0.05, "debt_to_equity": 0.5}  # The corrected report counts.
     assert year_ago["revenue_growth_1y"] is None and year_ago["gross_margin"] == 0.6
 
 
 def test_a_summary_does_not_see_the_future(stocks):
     summary = stock_summary(stocks, instrument(stocks, "BBB"), date(2024, 5, 15))
-    assert summary["quarters"][0]["published"] == "2024-05-10" and summary["quarters"][0]["revenue_growth_1y"] == pytest.approx(0.5)
+    assert summary["quarters"][0]["published"] == "2024-05-10"
+    assert summary["quarters"][0]["revenue_growth_1y"] == pytest.approx(0.5)
     assert summary["quarters"][0]["debt_to_equity"] is None  # Equity below zero.
     old = instrument(stocks, "OLD")
     assert stock_summary(stocks, old, date(2024, 3, 1))["delisted_on"] is None
@@ -237,12 +252,17 @@ def test_too_much_in_one_sector(conn, config, monkeypatch, sectors, new, share, 
 
     from quant_service.advice import briefing
     for number, sector in enumerate([*sectors, new], 1):
-        conn.execute("INSERT INTO instruments (id, market, provider_code, symbol, name, sector, kind, currency) VALUES (?, 'US', ?, ?, 'x', ?, 'stock', 'USD')",
+        conn.execute("INSERT INTO instruments (id, market, provider_code, symbol, name, sector, kind, currency) "
+                     "VALUES (?, 'US', ?, ?, 'x', ?, 'stock', 'USD')",
                      (number, str(number), f"T{number}", sector))
-    held = Fake(stocks=[Fake(instrument_id=n, value=100.0) for n in range(1, len(sectors) + 1)], value=100.0 * len(sectors))
+    held = Fake(stocks=[Fake(instrument_id=n, value=100.0) for n in range(1, len(sectors) + 1)],
+                value=100.0 * len(sectors))
     monkeypatch.setattr(briefing, "portfolio", lambda conn, today: held)
     result = concentration(conn, len(sectors) + 1, date(2024, 7, 1))
-    assert result["share_after_buying"] == (None if share is None else pytest.approx(share)) and result["too_concentrated"] is too_much
+    assert result["share_after_buying"] == (None if share is None
+                                            else pytest.approx(share)) and result["too_concentrated"] is too_much
+    # So that an agent sees why it is false.
+    assert (result["stocks_after_buying"], result["applies_from_stocks"]) == (len(sectors) + 1, 5)
 
 
 def test_an_unknown_value_makes_concentration_unknown(stocks):

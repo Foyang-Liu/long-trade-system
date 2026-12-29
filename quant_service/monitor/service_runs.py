@@ -31,4 +31,5 @@ def first_service_start(conn: sqlite3.Connection) -> datetime | None:
 
 
 def restarts_since(conn: sqlite3.Connection, since: datetime) -> int:
-    return conn.execute("SELECT COUNT(*) FROM service_runs WHERE after_crash = 1 AND started_at >= ?", (since.isoformat(),)).fetchone()[0]
+    return conn.execute("SELECT COUNT(*) FROM service_runs WHERE after_crash = 1 AND started_at >= ?",
+                        (since.isoformat(),)).fetchone()[0]

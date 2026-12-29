@@ -9,14 +9,17 @@ from quant_service.api.app import create_app
 from quant_service.config import Keys
 
 NOW_FOR_THE_TRADER = {
-    "GET /v1/events", "POST /v1/events/{event_id}/confirm", "POST /v1/agent-runs", "POST /v1/agent-runs/{run_id}/finish",
-    "GET /v1/signals/{signal_id}/briefing", "POST /v1/signals/{signal_id}/review", "GET /v1/instruments/{instrument_id}/summary"}
+    "GET /v1/events", "POST /v1/events/{event_id}/confirm", "POST /v1/agent-runs",
+    "POST /v1/agent-runs/{run_id}/finish",
+    "GET /v1/signals/{signal_id}/briefing", "POST /v1/signals/{signal_id}/review", "POST /v1/agent-program",
+    "GET /v1/instruments/{instrument_id}/summary"}
 ONLY_THE_TRADER = {a for a in NOW_FOR_THE_TRADER if a.startswith("POST")}
 OPEN = {"GET /v1/health", "GET /login", "POST /login"}
 
 
 def every_address(config) -> list[str]:
-    return [f"{method} {route.path}" for route in create_app(config).routes if isinstance(route, APIRoute) for method in route.methods]
+    return [f"{method} {route.path}" for route in create_app(config).routes if isinstance(route, APIRoute)
+            for method in route.methods]
 
 
 def status_of(client, address) -> int:
@@ -25,7 +28,8 @@ def status_of(client, address) -> int:
 
 
 def test_every_address_is_closed_to_callers_it_is_not_for(config, conn):
-    """Goes through the addresses that really exist, so a new one is the owner's alone until this list says otherwise."""
+    """Goes through the addresses that really exist, so a new one is the owner's alone until this list says
+    otherwise."""
     addresses = every_address(config)
     assert len(addresses) > 35 and set(addresses) >= NOW_FOR_THE_TRADER | OPEN
     for address in set(addresses) - OPEN:
@@ -36,7 +40,8 @@ def test_every_address_is_closed_to_callers_it_is_not_for(config, conn):
 
 def test_a_wrong_key_is_refused_and_not_repeated(config):
     answer = nobody(config).get("/v1/events", headers={"Authorization": "Bearer wrong-key"})
-    assert answer.status_code == 401 and answer.json()["error"]["code"] == "KEY_NEEDED" and "wrong-key" not in answer.text
+    assert answer.status_code == 401 and answer.json()["error"]["code"] == "KEY_NEEDED"
+    assert "wrong-key" not in answer.text
     assert nobody(config).get("/v1/events", headers={"Authorization": "Bearer é".encode()}).status_code == 401
 
 

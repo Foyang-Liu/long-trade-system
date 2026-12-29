@@ -7,7 +7,7 @@ Decided on 2026-12-26: to spend less at the start, the service runs on your MacB
 You do not have to leave the Mac on at night.
 
 - The day's data is ready at 04:45 Irish time. If the Mac is asleep then, the service starts about a minute after you open it.
-- The US market opens at 14:30 Irish time. **On Tuesday to Saturday, open the Mac before that, and leave it open and online until the email about the signals is there, or the status page shows that the day's scan is finished and no signal is waiting.** If you close the Mac too early, the work goes on when you open it again. Then you get every signal in time. Friday's signals come on Saturday morning, and you can act on them on Monday.
+- The US market opens at 14:30 Irish time. **On Tuesday to Saturday, open the Mac before that, and leave it open and online until the email about the signals is there, or the status page shows that the day's scan is finished and no signal is waiting.** With the AI Trader, the email usually comes 5 to 15 minutes after the scan. If you close the Mac too early, the reviews go on when you open it again. Then you get every signal in time. Friday's signals come on Saturday morning, and you can act on them on Monday.
 - While a job runs, the Mac does not fall asleep by itself. If you close the lid during a job, the job goes on, or starts again, when you open it.
 - After several days off, the service catches up on every missed day. Only the newest day sends signals, so a buy signal from a day in between is not sent.
 - The weekly summary is due on Sunday at 13:00 Irish time. If the Mac is asleep then, it comes when you next open it. After several weeks, only the newest one comes.
@@ -47,10 +47,10 @@ In Terminal, in the project folder:
 uv sync
 uv run quant keys        # once: makes the key you log in with
 deploy/mac.sh check      # memory, disk, and whether the service runs
-deploy/mac.sh start      # runs it in the background from now on
+deploy/mac.sh start      # runs it in the background from now on, and the AI agents too if they have a key
 ```
 
-macOS may tell you that a background item was added. That is this service.
+macOS may tell you that background items were added. Those are this service and the AI agents. To set up the agents, see [Try the AI Trader](../README.md#try-the-ai-trader).
 
 Open http://localhost:8321/status and log in with the value of `OWNER_KEY` in `.env`. If you use `quant run` or `quant serve` in a Terminal window, stop that first.
 
@@ -58,7 +58,8 @@ Open http://localhost:8321/status and log in with the value of `OWNER_KEY` in `.
 |---|---|
 | Stop it | `deploy/mac.sh stop` |
 | Use new code or settings | `deploy/mac.sh start` again |
-| See what it did | Open `data/service.log` |
+| See what it did | Open `data/service.log`, and `data/agents.log` for the AI agents |
+| Switch only the AI agents off | Set `review_signals: false` in `config.yaml`, then `deploy/mac.sh start` |
 
 While you develop, the service uses the free sample. It does the nightly run and emails you the weekly summary, but it sends no signals. To test the emails now, run `uv run quant test-email`.
 
@@ -101,5 +102,6 @@ Until then, your trades exist only on this Mac. Copy the newest file from `data/
 ## 8. What was tested
 
 - **Tested on your Mac on 26 December, with the free sample:** all automatic tests, start, stop and start again, the daily scan and the backup.
-- **Seen on your Mac from 26 to 28 December:** many real sleeps, without a crash or a false alarm. The backups and the weekly summary were made.
+- **Not tested on a Mac yet:** the AI agents in the background (added on 28 December). They were tested on Linux with a pretend AI, and `deploy/mac.sh` with pretend macOS commands.
+- **Tested only with a pretend clock:** what the service does after the Mac sleeps.
 - **Not tested yet:** the paid download. It was built from Sharadar's documentation, and the free key cannot reach it.

@@ -2,6 +2,8 @@
 
 Status: on hold. On 2026-12-26 you decided to run the service [on your Mac](mac-setup.md) for about 3 months first, with the full history, and then start directly with the 8 GB server. Nothing has been created or bought. Check the prices again before you start. Parent document: [quant trading service design](quant-service-design.md).
 
+> The AI agents run as a second program (`agents run`) since step A3. On the server they need a unit file of their own, next to the one of the service.
+
 ## 1. The plan in one minute
 
 - Use **Amazon Lightsail** in the Dublin region (`eu-west-1`). It is AWS's simple server product: one monthly price includes the disk and the public address.

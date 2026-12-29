@@ -1,7 +1,10 @@
+from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from quant_service import cli
 from quant_service.config import create_keys, load_config
 
 PROJECT = Path(__file__).parents[2]
@@ -56,7 +59,8 @@ def test_email_settings_come_from_the_env_file(folder):
 
 
 @pytest.mark.parametrize("text, message", [
-    (EMAIL.replace("EMAIL_TO=you@example.com", ""), "also need EMAIL_TO"), (EMAIL + "SMTP_PORT=mail", "SMTP_PORT must be a number"),
+    (EMAIL.replace("EMAIL_TO=you@example.com", ""), "also need EMAIL_TO"),
+    (EMAIL + "SMTP_PORT=mail", "SMTP_PORT must be a number"),
     ("WATCHER_ALIVE_URL=http://watcher.example", "must start with https")])
 def test_incomplete_settings_are_explained(folder, text, message):
     (folder / ".env").write_text(text)
@@ -87,3 +91,12 @@ def test_weak_keys_are_refused_without_showing_them(folder, owner, trader):
     with pytest.raises(SystemExit, match="must differ and have at least 32") as error:
         load_config(folder)
     assert owner not in str(error.value)
+
+
+@pytest.mark.parametrize("is_practice, asked, port", [(False, None, 8321), (True, None, 8322), (True, 9000, 9000)])
+def test_the_service_and_its_practice_copy_have_their_own_ports(config, monkeypatch, is_practice, asked, port):
+    """So that both can be open at once."""
+    used = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **given: used.append((given["host"], given["port"])))
+    cli._serve(replace(config, is_practice=is_practice), Namespace(port=asked))
+    assert used == [("127.0.0.1", port)]

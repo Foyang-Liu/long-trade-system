@@ -57,7 +57,8 @@ sys.argv[0] = "quant"
 cli.main()
 """)
     environment = {**os.environ, "PYTHONPATH": str(PROJECT), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
-    for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL",
+    for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "WATCHER_ALIVE_URL",
+                 "WATCHER_DAILY_URL",
                  "TRADER_KEY"):
         environment.pop(name, None)
     environment["OWNER_KEY"] = OWNER_KEY
@@ -122,15 +123,19 @@ def test_a_day_with_trades(quant, tmp_path):
     done = quant("daily")
     assert done.returncode == 0, done.stderr
     assert "Daily scan: Finished for 2024-07-01" in done.stdout and "No open signals" in done.stdout
-    assert "Trade 1 is saved: buy 10 AAA at 100.00 USD, fee 1 USD" in quant("buy", "aaa", "10", "100", "--date", "2024-06-12").stdout
-    assert "Not saved: On 2024-07-01 you held 10 shares of AAA" in quant("sell", "AAA", "11", "120", "--date", "2024-07-01").stderr
+    assert "Trade 1 is saved: buy 10 AAA at 100.00 USD, fee 1 USD" in quant("buy", "aaa", "10", "100", "--date",
+                                                                            "2024-06-12").stdout
+    assert "Not saved: On 2024-07-01 you held 10 shares of AAA" in quant("sell", "AAA", "11", "120", "--date",
+                                                                         "2024-07-01").stderr
     portfolio = quant("portfolio").stdout
     assert "value 1,200.00 USD, gain 199.00 USD. Normal sale from 2024-09-12" in portfolio
     assert "Trade 1 no longer counts" in quant("void", "1").stdout and "voided" in quant("trades").stdout
     assert "Total value 0.00 USD" in quant("portfolio").stdout
     assert quant("block", "BBB").stdout == "BBB: blocked\n" and quant("forget", "BBB").stdout == "BBB: no preference\n"
-    for command, message in ((("skip", "9", "--reason", "x"), "no signal 9"), (("seen", "9"), "no open problem 9"), (("test-email",), "not set up yet"),
-                             (("--practice", "signals"), "no practice copy yet"), (("--practice", "daily"), "Not possible with --practice")):
+    for command, message in ((("skip", "9", "--reason", "x"), "no signal 9"), (("seen", "9"), "no open problem 9"),
+                             (("test-email",), "not set up yet"),
+                             (("--practice", "signals"), "no practice copy yet"),
+                             (("--practice", "daily"), "Not possible with --practice")):
         result = quant(*command)
         assert result.returncode == 1 and message in result.stderr and "Traceback" not in result.stderr
 
@@ -138,7 +143,8 @@ def test_a_day_with_trades(quant, tmp_path):
 def test_a_failed_daily_scan_says_why(quant, server):
     server[0].key = "another-key"
     result = quant("daily")
-    assert result.returncode == 1 and "The daily scan failed: AccessDenied" in result.stderr and "Traceback" not in result.stderr
+    assert result.returncode == 1 and "The daily scan failed: AccessDenied" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_the_daily_service_runs_and_only_once(quant):
@@ -146,7 +152,8 @@ def test_the_daily_service_runs_and_only_once(quant):
     try:
         for _ in range(200):
             try:
-                if httpx.get("http://127.0.0.1:18322/v1/data/status", trust_env=False, headers=OWNER).json()["runs"][0]["status"] == "ok":
+                if httpx.get("http://127.0.0.1:18322/v1/data/status", trust_env=False,
+                             headers=OWNER).json()["runs"][0]["status"] == "ok":
                     break
             except (httpx.ConnectError, IndexError):
                 pass

@@ -42,7 +42,8 @@ def set_preference(conn: sqlite3.Connection, symbol: str, mode: Preference | Non
     with conn:
         conn.execute("DELETE FROM instrument_preferences WHERE instrument_id = ?", (instrument["id"],))
         if mode:
-            conn.execute("INSERT INTO instrument_preferences (instrument_id, mode) VALUES (?, ?)", (instrument["id"], mode))
+            conn.execute("INSERT INTO instrument_preferences (instrument_id, mode) VALUES (?, ?)",
+                         (instrument["id"], mode))
     return instrument["symbol"]
 
 
@@ -53,7 +54,7 @@ def preferences(conn: sqlite3.Connection) -> dict[int, str]:
 def journal(conn: sqlite3.Connection, limit: int = 200) -> list[sqlite3.Row]:
     """Every signal with the decision about it, newest first."""
     return conn.execute(
-        "SELECT s.id AS signal_id, s.date, s.action, s.reason, s.is_trial, s.status, i.symbol, v.strategy_id, v.version, "
-        "d.decision, d.reasons, d.created_at AS decided_at FROM signals s JOIN instruments i ON i.id = s.instrument_id "
-        "LEFT JOIN strategy_versions v ON v.id = s.version_id LEFT JOIN decisions d ON d.signal_id = s.id "
-        "ORDER BY s.id DESC LIMIT ?", (limit,)).fetchall()
+        "SELECT s.id AS signal_id, s.date, s.action, s.reason, s.is_trial, s.status, i.symbol, v.strategy_id, "
+        "v.version, d.decision, d.reasons, d.created_at AS decided_at FROM signals s JOIN instruments i ON i.id = "
+        "s.instrument_id LEFT JOIN strategy_versions v ON v.id = s.version_id LEFT JOIN decisions d ON d.signal_id = "
+        "s.id ORDER BY s.id DESC LIMIT ?", (limit,)).fetchall()

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: starts the AI agents when you log in, and again after an error. deploy/mac.sh fills in the folder and installs this. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.long-trade-system.agents</string>
+  <key>ProgramArguments</key>
+  <array><string>PROJECT/.venv/bin/agents</string><string>run</string></array>
+  <key>WorkingDirectory</key><string>PROJECT</string>
+  <key>RunAtLoad</key><true/>
+  <!-- Not after a normal end: that is how it stops when you switch the Trader off in config.yaml. -->
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>ExitTimeOut</key><integer>60</integer>
+  <key>StandardOutPath</key><string>PROJECT/data/agents.log</string>
+  <key>StandardErrorPath</key><string>PROJECT/data/agents.log</string>
+</dict>
+</plist>

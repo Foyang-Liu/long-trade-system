@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
+from quant_service.advice.run_files import delete_old_run_files, run_files_folder
 from quant_service.calendar import NEW_YORK, latest_complete_day
 from quant_service.config import Config
 from quant_service.db.queries import last_good_day
@@ -93,7 +94,8 @@ def _failed(conn: sqlite3.Connection, job: sqlite3.Row, error: Exception, now: d
     so_far = job["crashes"] + 1 if crashed else job["attempts"] - job["crashes"]
     again = gap if so_far < tries else None
     queue.fail(conn, job["id"], describe(error), now, again, crashed)
-    log.warning("Job %s failed: %s. %s", job["key"], describe(error), f"Next try in {gap}" if again else "It is given up")
+    log.warning("Job %s failed: %s. %s", job["key"], describe(error), f"Next try in {gap}"
+                if again else "It is given up")
 
 
 def _run(conn: sqlite3.Connection, config: Config, tools: Tools, job: sqlite3.Row, now: datetime) -> None:
@@ -104,6 +106,8 @@ def _run(conn: sqlite3.Connection, config: Config, tools: Tools, job: sqlite3.Ro
         if watcher:
             ping(watcher.daily_url)
     elif kind == JobKind.BACKUP:
+        # Here, so that it also happens without the agents.
+        delete_old_run_files(run_files_folder(config.database), now)
         back_up(config.database, date.fromisoformat(payload["day"]), config.service.keep_backups_days)
         if watcher and not missed_days(conn, due_day(now)):
             ping(watcher.daily_url)  # So that weekends and holidays give a sign too.

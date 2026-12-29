@@ -255,9 +255,9 @@ Each paper and live version has a **model portfolio**: a simulated account that 
 
 ### 2.10 Notifier
 
-Until the Trader exists, `signal.created` and `strategy.status_changed` are emailed to you, with all signals of a day in one email. The other events start with the agents. Until then the monitor's emails cover data problems. The rest of this section describes the full version.
+`signal.created` and `strategy.status_changed` are emailed to you, with all signals of a day in one email. If you use the Trader, that email waits for its reviews, for up to 3 hours (section 3.6 of the [agent design](agents-design.md)). The other events come later. Until then the monitor's emails cover data problems. The rest of this section describes the first plan. One thing changed: agents fetch their events, and the service does not push them.
 
-Events are saved in the database together with the change that caused them, then sent to the agents' address. If an agent does not confirm, the notifier retries with growing gaps for 24 hours. Agents can also fetch missed events themselves, so nothing is lost while an agent is down.
+Events are saved in the database together with the change that caused them, then the notifier emails yours, and an agent fetches its own from the API and confirms them. An email that fails is tried 8 times with growing gaps, which takes about a day. The tries are counted and not the hours, so nothing is lost while a laptop sleeps. If email is not set up, your events end after 24 hours, so that old ones do not all arrive on the day you set it up.
 
 | Event | Sent to | When |
 |---|---|---|
@@ -281,12 +281,13 @@ The monitor tells you whether the service is healthy. It uses no AI, so it still
 | Service | Restarted by itself in the last day, or stopped by hand | Restarted 3 times in one hour, or no sign of life for 10 minutes |
 | Market data | 98% to 99% of stocks updated, or data issues still open | Under 98% after all retries, or an owned stock has no price |
 | Daily scan | Not finished by 07:00 New York time | Not finished by 09:00 New York time, or it failed 3 times |
-| Signal delivery | A signal is not confirmed after 1 hour | Not confirmed after 4 hours |
+| Signal delivery | A signal was not emailed after 3.5 hours. It may wait for the Trader's review | Not emailed after 6.5 hours |
 | Email | One send failed | Failing for 1 hour |
 | Research jobs | Running for over 6 hours | Failed 3 times |
 | Disk space | Over 80% full | Over 90% full |
 | Backup | Older than 2 days | Older than 4 days |
 | Data subscription | Not used yet | The provider refuses the key |
+| Agent program, Trader, AI spending | See section 10 of the [agent design](agents-design.md) | |
 
 While late data is still being tried again, market data shows a warning, not a problem. Once a day was given up, the problem stays until a later day works, so a long outage does not send "fixed" emails in between.
 
@@ -604,7 +605,7 @@ All API paths start with `/v1`, which the tables leave out. Web pages such as `/
 | `GET /events?status=pending` | Fetch missed events (own events only) | R T O |
 | `POST /events/{id}/confirm` | Confirm an event was received | R T O |
 | `GET /settings`, `PUT /settings/{key}` | Read or change settings | O |
-| `GET /health` | Is the service running: yes or no | Anyone local |
+| `GET /health` | Is the service running, and is it the practice copy | Anyone local |
 | `GET /stock?symbol=&as_of=` | A web page with one stock's prices and reports as known on a date. No `/v1` | O |
 
 **Monitoring**
