@@ -6,6 +6,8 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from pathlib import Path
 
+from quant_service.advice.programs import agent_program, reviews_expected
+from quant_service.advice.runs import spent_this_month
 from quant_service.calendar import NEW_YORK, latest_complete_day, utc_minute
 from quant_service.config import Config
 from quant_service.db.queries import SOUND_PRICE, last_good_day
@@ -24,7 +26,13 @@ SILENT = timedelta(minutes=10)  # The service shows a sign of life every minute,
 LONG_DOWNLOAD = timedelta(hours=3)
 TIME_TO_DOWNLOAD = timedelta(hours=2)  # After the provider's final delivery.
 CRASHES_IN_AN_HOUR = 3
-SIGNAL_LATE, SIGNAL_STUCK = timedelta(hours=1), timedelta(hours=4)
+# It may wait for the Trader: 3 hours, or 6 after a sleep.
+SIGNAL_LATE, SIGNAL_STUCK = timedelta(hours=3.5), timedelta(hours=6.5)
+AGENTS_SILENT, AGENTS_GONE = timedelta(minutes=10), timedelta(hours=1)  # They show a sign of life every minute.
+UNREVIEWED_DAYS = 3
+FORGET_UNREVIEWED = timedelta(days=7)
+MUCH_SPENT = 0.8
+SWITCHED_OFF = "Switched off in config.yaml. Signals come without a review"
 EMAIL_BROKEN = timedelta(hours=1)
 FAILED_RESEARCH_RUNS = 3
 DISK_FILLING, DISK_FULL = 0.8, 0.9
@@ -50,6 +58,9 @@ class Name(StrEnum):
     RESEARCH = "Research"
     DISK = "Disk space"
     BACKUP = "Backup"
+    AGENTS = "Agent program"
+    TRADER = "Trader"
+    SPENDING = "AI spending"
 
 
 @dataclass(frozen=True)
@@ -61,7 +72,9 @@ class Check:
 
 def run_checks(conn: sqlite3.Connection, config: Config, now: datetime) -> list[Check]:
     return [_service(conn, now), _market_data(conn, now), _data_issues(conn), _subscription(conn), _scan(conn, now),
-            _signals(conn, now), _email(conn, config, now), _research(conn, now), _disk(config.database), _backup(conn, config, now)]
+            _signals(conn, now), _email(conn, config, now), _research(conn, now), _disk(config.database),
+            _backup(conn, config, now),
+            _agents(conn, config, now), _trader(conn, config, now), _spending(conn, config, now)]
 
 
 def overall(checks: list[Check]) -> Level:
@@ -70,13 +83,15 @@ def overall(checks: list[Check]) -> Level:
 
 def _last_run(conn: sqlite3.Connection, finished: bool = False) -> sqlite3.Row | None:
     """A download that is still running proves nothing yet, so some checks look at the last finished one."""
-    return conn.execute("SELECT * FROM data_runs WHERE status != 'running' OR NOT ? ORDER BY id DESC LIMIT 1", (finished,)).fetchone()
+    return conn.execute("SELECT * FROM data_runs WHERE status != 'running' OR NOT ? ORDER BY id DESC LIMIT 1",
+                        (finished,)).fetchone()
 
 
 def _given_up(conn: sqlite3.Connection) -> sqlite3.Row | None:
     """The newest day that was given up, if no day worked since. The problem lasts until a later day works."""
     return conn.execute("SELECT * FROM jobs WHERE kind = ? AND status = 'failed' AND id > "
-                        "COALESCE((SELECT MAX(id) FROM jobs WHERE kind = ? AND status = 'done'), 0) ORDER BY id DESC LIMIT 1",
+                        "COALESCE((SELECT MAX(id) FROM jobs WHERE kind = ? AND status = 'done'), 0) ORDER BY id DESC "
+                        "LIMIT 1",
                         (JobKind.DAILY, JobKind.DAILY)).fetchone()
 
 
@@ -90,7 +105,8 @@ def _market_data(conn: sqlite3.Connection, now: datetime) -> Check:
         return Check(name, Level.PROBLEM, "Nothing downloaded yet. Run: quant update")
     if last["status"] == "running":
         long = now - datetime.fromisoformat(last["started_at"]) > LONG_DOWNLOAD
-        return Check(name, Level.WARNING if long else Level.OK, f"Download started at {utc_minute(last['started_at'])} UTC and has not finished")
+        return Check(name, Level.WARNING if long else Level.OK,
+                     f"Download started at {utc_minute(last['started_at'])} UTC and has not finished")
     if last["status"] == "failed":
         job = last_job(conn, JobKind.DAILY)
         if job and job["status"] == "queued" and job["attempts"]:
@@ -98,27 +114,32 @@ def _market_data(conn: sqlite3.Connection, now: datetime) -> Check:
         return Check(name, Level.PROBLEM, f"Last download failed. {last['error']}")
     missing = _owned_without_price(conn, good)
     if missing:
-        return Check(name, Level.PROBLEM, f"No usable price on {good} for stocks you own: {', '.join(missing)}. They were not checked")
+        return Check(name, Level.PROBLEM, f"No usable price on {good} for stocks you own: {', '.join(missing)}. They "
+                                          "were not checked")
     expected = latest_complete_day(now - TIME_TO_DOWNLOAD).isoformat()
     if good < expected:
         return Check(name, Level.WARNING, f"Data ends on {good}, but {expected} is available. Run: quant update")
-    return Check(name, Level.WARNING if last["coverage"] < GOOD_COVERAGE else Level.OK, f"{last['coverage']:.1%} of stocks updated for {good}")
+    return Check(name, Level.WARNING if last["coverage"] < GOOD_COVERAGE else Level.OK,
+                 f"{last['coverage']:.1%} of stocks updated for {good}")
 
 
 def _owned_without_price(conn: sqlite3.Connection, day: str) -> list[str]:
     """An impossible price counts as none."""
     owned = [stock.instrument_id for stock in books(conn, date.fromisoformat(day)).owned]
     return [conn.execute("SELECT symbol FROM instruments WHERE id = ?", (i,)).fetchone()[0] for i in owned
-            if conn.execute(f"SELECT 1 FROM daily_prices WHERE instrument_id = ? AND date = ? AND {SOUND_PRICE}", (i, day)).fetchone() is None]
+            if conn.execute(f"SELECT 1 FROM daily_prices WHERE instrument_id = ? AND date = ? AND {SOUND_PRICE}",
+                            (i, day)).fetchone() is None]
 
 
 def _data_issues(conn: sqlite3.Connection) -> Check:
     """Only the newest day needs attention. Older wrong prices are already kept out of every decision."""
-    total, new = conn.execute("SELECT COUNT(*), COUNT(CASE WHEN date = ? THEN 1 END) FROM data_issues WHERE resolved_at IS NULL",
+    total, new = conn.execute("SELECT COUNT(*), COUNT(CASE WHEN date = ? THEN 1 END) FROM data_issues WHERE "
+                              "resolved_at IS NULL",
                               (last_good_day(conn),)).fetchone()
     older = f"{total - new} older prices are left out of decisions"
     if new:
-        return Check(Name.DATA_QUALITY, Level.WARNING, f"{new} open issues on the newest day" + (f". {older}" if total > new else ""))
+        return Check(Name.DATA_QUALITY, Level.WARNING, f"{new} open issues on the newest day"
+                     + (f". {older}" if total > new else ""))
     return Check(Name.DATA_QUALITY, Level.OK, older if total else "No open issues")
 
 
@@ -148,12 +169,16 @@ def _service(conn: sqlite3.Connection, now: datetime) -> Check:
     if crashes >= CRASHES_IN_AN_HOUR:
         return Check(Name.SERVICE, Level.PROBLEM, f"Restarted {crashes} times in the last hour")
     if run["stopped_at"]:
-        return Check(Name.SERVICE, Level.WARNING, f"Stopped by hand at {utc_minute(run['stopped_at'])} UTC. Run: quant run")
-    busy = conn.execute("SELECT 1 FROM jobs WHERE status = 'running' AND started_at > ?", ((now - LONG_DOWNLOAD).isoformat(),)).fetchone()
+        return Check(Name.SERVICE, Level.WARNING, f"Stopped by hand at {utc_minute(run['stopped_at'])} UTC. Run: "
+                                                  "quant run")
+    busy = conn.execute("SELECT 1 FROM jobs WHERE status = 'running' AND started_at > ?",
+                        ((now - LONG_DOWNLOAD).isoformat(),)).fetchone()
     if busy is None and datetime.fromisoformat(run["heartbeat_at"]) < now - SILENT:
-        return Check(Name.SERVICE, Level.PROBLEM, f"Not running. Last sign of life at {utc_minute(run['heartbeat_at'])} UTC. Run: quant run")
+        return Check(Name.SERVICE, Level.PROBLEM, f"Not running. Last sign of life at "
+                                                  f"{utc_minute(run['heartbeat_at'])} UTC. Run: quant run")
     if restarts_since(conn, now - timedelta(days=1)):
-        return Check(Name.SERVICE, Level.WARNING, f"It stopped without warning and started again at {utc_minute(run['started_at'])} UTC")
+        return Check(Name.SERVICE, Level.WARNING, f"It stopped without warning and started again at "
+                                                  f"{utc_minute(run['started_at'])} UTC")
     return Check(Name.SERVICE, Level.OK, f"Running since {utc_minute(run['started_at'])} UTC")
 
 
@@ -165,7 +190,8 @@ def _scan(conn: sqlite3.Connection, now: datetime) -> Check:
     given_up = _given_up(conn)
     if given_up:
         day = given_up["key"].rsplit(":", 1)[1]
-        return Check(Name.SCAN, Level.PROBLEM, f"Gave up on {day} after {given_up['attempts']} tries. {given_up['error']}")
+        return Check(Name.SCAN, Level.PROBLEM, f"Gave up on {day} after {given_up['attempts']} tries. "
+                                               f"{given_up['error']}")
     if job and ((job["status"], job["attempts"]) in (("queued", 0), ("running", 1))) and (  # The first try.
             now - datetime.fromisoformat(job["started_at"] or job["created_at"]) < LONG_DOWNLOAD):
         return Check(Name.SCAN, Level.OK, f"Busy with {expected}")
@@ -177,14 +203,15 @@ def _scan(conn: sqlite3.Connection, now: datetime) -> Check:
         return Check(Name.SCAN, Level.PROBLEM, detail)
     if now >= datetime.combine(morning, SCAN_LATE, NEW_YORK):
         return Check(Name.SCAN, Level.WARNING, detail)
-    return Check(Name.SCAN, Level.OK, f"The scan for {expected} is due tonight" + (f". Last scan: {last}" if last else ""))
+    return Check(Name.SCAN, Level.OK, f"The scan for {expected} is due tonight"
+                 + (f". Last scan: {last}" if last else ""))
 
 
 def _signals(conn: sqlite3.Connection, now: datetime) -> Check:
-    """Only signals that you can still act on. After 24 hours the service stops trying to send one."""
+    """Only signals that you can still act on. After about a day of failures the service gives up."""
     waiting, oldest = conn.execute(
-        "SELECT COUNT(*), MIN(e.created_at) FROM events e JOIN signals s ON s.id = json_extract(e.payload, '$.signal_id') "
-        "WHERE e.type = ? AND e.recipient = ? AND e.status != 'confirmed' AND s.status = 'new'",
+        "SELECT COUNT(*), MIN(e.created_at) FROM events e JOIN signals s ON s.id = json_extract(e.payload, "
+        "'$.signal_id') WHERE e.type = ? AND e.recipient = ? AND e.status != 'confirmed' AND s.status = 'new'",
         (EventType.SIGNAL_CREATED, Role.OWNER)).fetchone()
     if not waiting:
         return Check(Name.SIGNALS, Level.OK, "Nothing is waiting")
@@ -198,7 +225,8 @@ def _email(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
         return Check(Name.EMAIL, Level.WARNING, "Not set up, so nothing is emailed to you. See .env.example")
     failing = failing_since(conn)
     if failing is None:
-        return Check(Name.EMAIL, Level.OK, "Working" if conn.execute("SELECT 1 FROM emails").fetchone() else "Not used yet. Try: quant test-email")
+        return Check(Name.EMAIL, Level.OK, "Working" if conn.execute("SELECT 1 FROM emails").fetchone()
+                     else "Not used yet. Try: quant test-email")
     since, error = failing
     status = Level.PROBLEM if now - datetime.fromisoformat(since) >= EMAIL_BROKEN else Level.WARNING
     return Check(Name.EMAIL, status, f"Failing since {utc_minute(since)} UTC. {error}")
@@ -210,8 +238,10 @@ def _research(conn: sqlite3.Connection, now: datetime) -> Check:
     if len(rows) == FAILED_RESEARCH_RUNS and all(row["status"] == "failed" for row in rows):
         return Check(Name.RESEARCH, Level.PROBLEM, f"The last {FAILED_RESEARCH_RUNS} runs stopped. {rows[0]['error']}")
     if rows and rows[0]["status"] == "running" and now - datetime.fromisoformat(rows[0]["started_at"]) > LONG_TRAINING:
-        return Check(Name.RESEARCH, Level.WARNING, f"A run started at {utc_minute(rows[0]['started_at'])} UTC and has not finished")
-    return Check(Name.RESEARCH, Level.OK, "No open runs" if not rows or rows[0]["status"] != "running" else "A run is busy")
+        return Check(Name.RESEARCH, Level.WARNING, f"A run started at {utc_minute(rows[0]['started_at'])} UTC and has "
+                                                   "not finished")
+    is_busy = bool(rows) and rows[0]["status"] == "running"
+    return Check(Name.RESEARCH, Level.OK, "A run is busy" if is_busy else "No open runs")
 
 
 def _backup(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
@@ -219,4 +249,60 @@ def _backup(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
     if newest is None:
         return Check(Name.BACKUP, Level.WARNING, "No copy of the database yet. The daily service makes one every night")
     days = (now.astimezone(NEW_YORK).date() - newest).days
-    return Check(Name.BACKUP, Level.PROBLEM if days > BACKUP_OLD_DAYS else Level.WARNING if days > BACKUP_LATE_DAYS else Level.OK, f"Newest copy: {newest}")
+    level = Level.PROBLEM if days > BACKUP_OLD_DAYS else Level.WARNING if days > BACKUP_LATE_DAYS else Level.OK
+    return Check(Name.BACKUP, level, f"Newest copy: {newest}")
+
+
+def _agents(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
+    name, program = Name.AGENTS, agent_program(conn, Role.TRADER)
+    if not config.agents.review_signals:
+        return Check(name, Level.OK, SWITCHED_OFF)
+    if program is None:
+        return Check(name, Level.OK, "Never started. Signals come without a review")
+    if program["stopped_at"]:
+        return Check(name, Level.WARNING, f"Stopped by hand at {utc_minute(program['stopped_at'])} UTC. Start it "
+                                          "with: uv run agents run")
+    service = last_service_run(conn)
+    # It can only report while the service runs, so its silence is counted from the start of the service.
+    silent = now - datetime.fromisoformat(max(program["seen_at"], service["started_at"] if service else ""))
+    if silent > AGENTS_SILENT:
+        return Check(name, Level.PROBLEM if silent > AGENTS_GONE else Level.WARNING,
+                     f"Last sign of life at {utc_minute(program['seen_at'])} UTC. Signals come later, and without a "
+                     "review")
+    if program["problem"]:
+        return Check(name, Level.WARNING, f"It cannot review signals now. {program['problem']}")
+    return Check(name, Level.OK, f"Running since {utc_minute(program['started_at'])} UTC")
+
+
+def _trader(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
+    """Looks at the last three days with signals, however far apart they are. If the newest is more than a week old, it
+    says nothing about today."""
+    if not reviews_expected(conn, config.agents):
+        return Check(Name.TRADER, Level.OK, "Not in use")
+    days = conn.execute(
+        "SELECT s.date, SUM(e.without_review) AS missing, MAX(e.created_at) AS created FROM events e "
+        "JOIN signals s ON s.id = json_extract(e.payload, '$.signal_id') "
+        "WHERE e.type = ? AND e.recipient = ? AND e.status = 'confirmed' GROUP BY s.date ORDER BY s.date DESC LIMIT ?",
+        (EventType.SIGNAL_CREATED, Role.OWNER, UNREVIEWED_DAYS)).fetchall()
+    if not days or datetime.fromisoformat(days[0]["created"]) < now - FORGET_UNREVIEWED:
+        return Check(Name.TRADER, Level.OK, "No signals in the last week")
+    if not days[0]["missing"]:
+        return Check(Name.TRADER, Level.OK, "All signals of the last scan were reviewed")
+    error = conn.execute("SELECT error FROM agent_runs WHERE error IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+    detail = (f"{days[0]['missing']} signals of {days[0]['date']} were sent without a review"
+              + (f". Last failure: {error[0]}" if error else ""))
+    always = len(days) == UNREVIEWED_DAYS and all(day["missing"] for day in days)
+    return Check(Name.TRADER, Level.PROBLEM if always else Level.WARNING, detail)
+
+
+def _spending(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
+    """The agents' own count includes practice, which the service does not see."""
+    limits, program = config.agents, agent_program(conn, Role.TRADER)
+    if not reviews_expected(conn, limits):
+        return Check(Name.SPENDING, Level.OK, "Not in use")
+    reported = program["spent_usd"] if program["seen_at"][:7] == now.isoformat()[:7] else 0
+    spent = max(spent_this_month(conn, now), reported)
+    detail = f"{spent:.2f} of {limits.monthly_budget_usd:.2f} USD this month"
+    if spent + limits.review_budget_usd > limits.monthly_budget_usd:
+        return Check(Name.SPENDING, Level.PROBLEM, f"{detail}. That is not enough for another review")
+    return Check(Name.SPENDING, Level.WARNING if spent > MUCH_SPENT * limits.monthly_budget_usd else Level.OK, detail)

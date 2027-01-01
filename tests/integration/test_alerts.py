@@ -42,7 +42,8 @@ def found(conn, config, name, now=NOW):
 
 
 def test_all_is_well(conn, healthy):
-    assert {c.name: c.status for c in run_checks(conn, healthy, NOW) if c.name != Name.DISK} == dict.fromkeys(set(Name) - {Name.DISK}, "ok")
+    assert {c.name: c.status for c in run_checks(conn, healthy, NOW)
+            if c.name != Name.DISK} == dict.fromkeys(set(Name) - {Name.DISK}, "ok")
 
 
 def broken_service(conn, config, provider, fake):
@@ -80,9 +81,9 @@ def scan_gave_up(conn, config, provider, fake):
 
 def waiting_signal(conn, config, provider, fake):
     put_on(conn, make_rule())
-    conn.execute("INSERT INTO signals (version_id, instrument_id, date, action, reason, is_trial, facts, expires_on, created_at) "
-                 "VALUES (1, 1, '2024-07-01', 'buy', 'rule', 1, '{}', '2024-07-16', ?)", (NOW.isoformat(),))
-    add_event(conn, EventType.SIGNAL_CREATED, {"signal_id": 1}, NOW - timedelta(hours=5))
+    conn.execute("INSERT INTO signals (version_id, instrument_id, date, action, reason, is_trial, facts, expires_on, "
+                 "created_at) VALUES (1, 1, '2024-07-01', 'buy', 'rule', 1, '{}', '2024-07-16', ?)", (NOW.isoformat(),))
+    add_event(conn, EventType.SIGNAL_CREATED, {"signal_id": 1}, NOW - timedelta(hours=7))
     conn.commit()
 
 
@@ -97,8 +98,8 @@ def failing_research(conn, config, provider, fake):
     put_on(conn, make_rule())
     conn.execute("DELETE FROM experiments")
     for _ in range(3):
-        conn.execute("INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, error, started_at) "
-                     "VALUES (1, 'train', 1, 'failed', 'x', '{}', 'MemoryError', ?)", (NOW.isoformat(),))
+        conn.execute("INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, error, "
+                     "started_at) VALUES (1, 'train', 1, 'failed', 'x', '{}', 'MemoryError', ?)", (NOW.isoformat(),))
     conn.commit()
 
 
@@ -167,7 +168,8 @@ def test_a_warning_is_kept_but_not_emailed(conn, healthy):
     inbox = Inbox()
     service_stopped(conn, 1, NOW)
     watch(conn, healthy, inbox, NOW)
-    assert Name.SERVICE in {a["check_name"] for a in list_alerts(conn, only_open=True)} and not any(Name.SERVICE in s for s in inbox.subjects)
+    assert Name.SERVICE in {a["check_name"] for a in list_alerts(conn, only_open=True)}
+    assert not any(Name.SERVICE in s for s in inbox.subjects)
 
 
 def test_the_watcher_gets_signs_and_hears_about_failing_email(conn, healthy, monkeypatch):
@@ -195,7 +197,8 @@ def test_catching_up_after_a_stop_is_no_problem(conn, healthy):
     queue.start_next(conn, now)
     assert found(conn, healthy, Name.SCAN, now + timedelta(hours=1)).status == "ok"
     later = now + timedelta(hours=3)
-    assert found(conn, healthy, Name.SCAN, later).status == found(conn, healthy, Name.SERVICE, later).status == "problem"
+    assert found(conn, healthy, Name.SCAN, later).status == found(conn, healthy, Name.SERVICE,
+                                                                  later).status == "problem"
 
 
 def test_an_unusable_price_of_a_stock_you_own_is_a_problem(conn, healthy, provider, fake):

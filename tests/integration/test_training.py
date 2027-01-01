@@ -21,7 +21,8 @@ NAME = TREND_RULE.strategy
 @pytest.fixture
 def easy(market, monkeypatch):
     """Marks that every rule reaches, to test what happens after the checks."""
-    monkeypatch.setattr(experiments.checks, "_above_zero", lambda name, value: experiments.CheckResult(name, value, 0, True))
+    monkeypatch.setattr(experiments.checks, "_above_zero", lambda name,
+                        value: experiments.CheckResult(name, value, 0, True))
     return replace(market, pass_marks=ANYTHING_PASSES)
 
 
@@ -36,7 +37,8 @@ def test_training_saves_everything(conn, market):
     summary = json.loads(run["summary"])
     assert run["status"] == "done" and run["data_cutoff"] < summary["reserved_start"] == "2024-01-01"
     assert outcome.backtest.summary["end"] < run["data_cutoff"]
-    rounds = conn.execute("SELECT round, COUNT(*), COUNT(train_result), COUNT(test_result) FROM experiment_trials GROUP BY round").fetchall()
+    rounds = conn.execute("SELECT round, COUNT(*), COUNT(train_result), COUNT(test_result) FROM experiment_trials "
+                          "GROUP BY round").fetchall()
     assert tuple(rounds[0]) == (0, 2, 0, 2) and tuple(rounds[1]) == (1, 2, 2, 1) and tuple(rounds[-1])[1:] == (2, 2, 0)
     assert store.newest_checks(conn, outcome.version["id"]) == outcome.checks  # Some pass and some fail.
     assert {check.passed for check in outcome.checks} == {True, False} and len(outcome.checks) == 6
@@ -100,7 +102,8 @@ def test_an_interrupted_final_test_can_be_repeated(conn, easy, monkeypatch):
         with pytest.raises(ZeroDivisionError):
             submit_version(conn, easy, NAME, NOW)
     version = store.find_version(conn, NAME)
-    assert version["status"] == "testing" and store.experiments(conn, version["id"])[0]["error"].startswith("ZeroDivisionError")
+    assert version["status"] == "testing"
+    assert store.experiments(conn, version["id"])[0]["error"].startswith("ZeroDivisionError")
     assert submit_version(conn, easy, NAME, NOW).version["status"] == "paper"
     assert store.submissions(conn, NAME) == 1
 
@@ -129,8 +132,10 @@ def test_practice_on_the_sample_changes_nothing(conn, market):
     outcome = submit_version(conn, sample, NAME, NOW)
     assert outcome.is_practice and len(outcome.checks) == 7 and outcome.version["status"] == "draft"
     page = outcome.report.read_text()
-    assert f"on the unseen years {outcome.unseen_period}:" in page and "on the reserved years 2024-01-02 to 2024-07-01:" in page
-    assert outcome.unseen_period.endswith("to 2023-09-29") and "Rule, whole period" in page and "Rule, per year" not in page
+    assert f"on the unseen years {outcome.unseen_period}:" in page
+    assert "on the reserved years 2024-01-02 to 2024-07-01:" in page
+    assert outcome.unseen_period.endswith("to 2023-09-29") and "Rule, whole period" in page
+    assert "Rule, per year" not in page
     shown = owner(sample).get(f"/strategies/{NAME}").text
     assert outcome.unseen_period in shown and "2024-01-02 to 2024-07-01" in shown
     submit_version(conn, sample, NAME, NOW + timedelta(minutes=1))  # Practice can be repeated.
@@ -157,7 +162,8 @@ def test_pages_and_api(conn, market):
     assert len(client.get(f"/v1/versions/{outcome.version['id']}/checks").json()) == 6
     assert client.get(f"/v1/versions/{outcome.version['id']}/experiments").json()[0]["kind"] == "train"
     assert "return_12m" in client.get("/v1/factors").json()
-    assert client.get("/v1/experiments/99").json() == {"error": {"code": "NOT_FOUND", "message": "No such experiment", "field": None}}
+    assert client.get("/v1/experiments/99").json() == {"error": {"code": "NOT_FOUND", "message": "No such experiment",
+                                                                 "field": None}}
     wrong = client.get("/v1/experiments/x")
     assert wrong.status_code == 422 and wrong.json()["error"]["field"] == "experiment_id"
     for missing in ("/strategies/x", "/reports/99", "/v1/strategies/x", "/v1/experiments/99"):

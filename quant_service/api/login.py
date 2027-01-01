@@ -13,5 +13,6 @@ def login_page(target: str, has_keys: bool, wrong: bool = False) -> str:
                 + "<p>Paste the value of <code>OWNER_KEY</code> from the file <code>.env</code> in the project folder. "
                   "You do this once in each browser.</p>"
                   f'<form method="post" action="/login"><input type="hidden" name="next" value="{escape(target)}">'
-                  '<label for="key">Key<input id="key" name="key" type="password" required autocomplete="current-password"></label>'
+                  '<label for="key">Key<input id="key" name="key" type="password" required '
+                  'autocomplete="current-password"></label>'
                   "<button>Log in</button></form></div>")

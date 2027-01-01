@@ -3,9 +3,12 @@ import os
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import yaml
+
+PORT, PRACTICE_PORT = 8321, 8322  # Different, so that the practice copy can be open while the daily service runs.
 
 
 @dataclass(frozen=True)
@@ -93,12 +96,32 @@ class ServiceSettings:
     keep_backups_days: int
 
 
+class Effort(StrEnum):
+    """How much the AI thinks."""
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+    MAX = "max"
+
+
 @dataclass(frozen=True)
 class AgentSettings:
-    """Limits that the service enforces for the AI agents (agent design, section 7)."""
+    """The AI model, and the limits that the service enforces for the agents (agent design, section 7)."""
+    model: str
+    effort: Effort
     monthly_budget_usd: float
     review_budget_usd: float
     run_minutes: int
+    review_signals: bool = True  # False: the Trader is switched off.
+
+
+def agent_settings(raw: Mapping) -> AgentSettings:
+    if raw["effort"] not in set(Effort):
+        raise SystemExit(f"config.yaml: agents.effort must be {', '.join(Effort)}")
+    if not isinstance(raw.get("review_signals", True), bool):
+        raise SystemExit("config.yaml: agents.review_signals must be true or false")
+    return AgentSettings(**{**raw, "effort": Effort(raw["effort"])})
 
 
 @dataclass(frozen=True)
@@ -147,6 +170,7 @@ def _watcher(env: Mapping[str, str]) -> WatcherSettings | None:
 
 
 KEY_NAMES = ("OWNER_KEY", "TRADER_KEY")
+AGENTS_ENV = ".env.agents"
 SHORTEST_KEY = 32  # Characters. The ones made by create_keys have 43.
 
 
@@ -162,18 +186,37 @@ def _keys(env: Mapping[str, str]) -> Keys:
 def create_keys(root: Path) -> list[str]:
     """Put a random key in .env for each role that has none. Returns the names of the new ones."""
     path = root / ".env"
-    known = _read_env_file(path)
+    known = read_env_file(path)
     missing = [name for name in KEY_NAMES if not known.get(name)]
     if missing:
-        kept = [line for line in (path.read_text().splitlines() if path.exists() else [])
-                if line.split("=", 1)[0].strip() not in missing]
-        path.touch(mode=0o600)
-        path.chmod(0o600)  # Only you may read it.
-        path.write_text("\n".join([*kept, *(f"{name}={secrets.token_urlsafe(32)}" for name in missing)]) + "\n")
+        _write_env_file(path, {name: secrets.token_urlsafe(32) for name in missing})
     return missing
 
 
-def _read_env_file(path: Path) -> dict[str, str]:
+def share_trader_key(root: Path) -> bool:
+    """Copy the Trader's key to the agents' own file, so that their program never opens .env. Returns whether it
+    changed."""
+    path, key = root / AGENTS_ENV, read_env_file(root / ".env")["TRADER_KEY"]
+    if read_env_file(path).get("TRADER_KEY") == key:
+        return False
+    example = root / f"{AGENTS_ENV}.example"
+    if not path.exists() and example.exists():
+        path.touch(mode=0o600)
+        path.write_text(example.read_text())
+    _write_env_file(path, {"TRADER_KEY": key})
+    return True
+
+
+def _write_env_file(path: Path, values: Mapping[str, str]) -> None:
+    """Set these values and keep every other line."""
+    kept = [line for line in (path.read_text().splitlines() if path.exists() else [])
+            if line.split("=", 1)[0].strip() not in values]
+    path.touch(mode=0o600)
+    path.chmod(0o600)  # Only you may read it.
+    path.write_text("\n".join([*kept, *(f"{name}={value}" for name, value in values.items())]) + "\n")
+
+
+def read_env_file(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
     pairs = (line.split("=", 1) for line in path.read_text().splitlines()
@@ -190,7 +233,7 @@ def load_config(root: Path | None = None) -> Config:
     provider, universe, quality = raw["provider"], raw["universe"], raw["quality"]
     if provider["mode"] not in ("sample", "full"):
         raise SystemExit("config.yaml: provider.mode must be 'sample' or 'full'")
-    env = {**_read_env_file(root / ".env"), **os.environ}
+    env = {**read_env_file(root / ".env"), **os.environ}
     return Config(
         database=root / raw["database"],
         mode=provider["mode"],
@@ -208,7 +251,7 @@ def load_config(root: Path | None = None) -> Config:
         trial=TrialMarks(**raw["trial"]),
         signals=SignalSettings(**raw["signals"]),
         service=ServiceSettings(**raw["service"]),
-        agents=AgentSettings(**raw["agents"]),
+        agents=agent_settings(raw["agents"]),
         keys=_keys(env),
         email=_email(env),
         watcher=_watcher(env),

@@ -25,5 +25,11 @@ def last_service_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM service_runs ORDER BY id DESC LIMIT 1").fetchone()
 
 
+def first_service_start(conn: sqlite3.Connection) -> datetime | None:
+    first = conn.execute("SELECT MIN(started_at) FROM service_runs").fetchone()[0]
+    return datetime.fromisoformat(first) if first else None
+
+
 def restarts_since(conn: sqlite3.Connection, since: datetime) -> int:
-    return conn.execute("SELECT COUNT(*) FROM service_runs WHERE after_crash = 1 AND started_at >= ?", (since.isoformat(),)).fetchone()[0]
+    return conn.execute("SELECT COUNT(*) FROM service_runs WHERE after_crash = 1 AND started_at >= ?",
+                        (since.isoformat(),)).fetchone()[0]

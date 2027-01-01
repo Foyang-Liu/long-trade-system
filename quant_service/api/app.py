@@ -18,12 +18,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from quant_service.advice import Refused, ReviewInvalid
 from quant_service.advice.briefing import concentration, signal_briefing, stock_summary
+from quant_service.advice.programs import SignOfLife, save_sign_of_life
 from quant_service.advice.reviews import Review, all_reviews, save_review
 from quant_service.advice.runs import NewRun, RunResult, finish_run, list_runs, start_run
 from quant_service.api.access import COOKIE, COOKIE_SECONDS, LoginNeeded, check_access, login_cookie, own_page, same
 from quant_service.api.login import login_page
 from quant_service.calendar import NEW_YORK, latest_trading_day
-from quant_service.config import Config
+from quant_service.config import PRACTICE_PORT, Config
 from quant_service.data_view import DataView
 from quant_service.db import connect
 from quant_service.jobs.queue import get_job
@@ -31,6 +32,8 @@ from quant_service.monitor import pages
 from quant_service.monitor.alerts import list_alerts
 from quant_service.monitor.checks import overall, run_checks
 from quant_service.notifier.events import confirm_event, list_events
+from quant_service.notifier.mailer import FolderMailer
+from quant_service.notifier.texts import signals_email
 from quant_service.portfolio import PortfolioError
 from quant_service.portfolio import pages as portfolio_pages
 from quant_service.portfolio.journal import NewDecision, journal, skip_signal
@@ -45,20 +48,23 @@ from quant_service.rules.factors import FACTORS, FactorData
 from quant_service.scanner.model import Performance, performance
 from quant_service.scanner.signals import get_signal, list_signals
 
-PRACTICE_NOTE = '<div class="card" style="margin:0 0 20px"><b>Practice copy.</b> These signals and results are not real.</div>'
+PRACTICE_NOTE = ('<div class="card" style="margin:0 0 20px"><b>Practice copy.</b> '
+                 'These signals and results are not real.</div>')
 
 
 def create_app(config: Config) -> FastAPI:
     def access(request: Request) -> None:
         check_access(config.keys, request)
 
-    app = FastAPI(title="Quant trading service", dependencies=[Depends(access)], openapi_url=None)  # The schema would need no key.
+    # The schema would need no key.
+    app = FastAPI(title="Quant trading service", dependencies=[Depends(access)], openapi_url=None)
     # Refuses requests from other websites that try to reach this machine.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
     class Page(HTMLResponse):
         def render(self, content: str) -> bytes:
-            return super().render(content.replace("<main>", f"<main>{PRACTICE_NOTE}", 1) if config.is_practice else content)
+            return super().render(content.replace("<main>", f"<main>{PRACTICE_NOTE}", 1)
+                                  if config.is_practice else content)
 
     @app.exception_handler(StarletteHTTPException)
     async def problem(request: Request, error: StarletteHTTPException) -> Response:
@@ -97,7 +103,7 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/v1/health")
     def health() -> dict:
-        return {"status": "ok"}
+        return {"status": "ok", "is_practice": config.is_practice}
 
     @app.get("/login", response_class=Page)
     async def login(next: str = "/status") -> str:
@@ -136,7 +142,8 @@ def create_app(config: Config) -> FastAPI:
     async def data_status(conn: Conn) -> dict:
         checks = run_checks(conn, config, datetime.now(UTC))
         return {"status": overall(checks), "checks": [vars(check) for check in checks], "stored": _facts(conn),
-                "runs": [dict(run) for run in _runs(conn)], "open_issues": [dict(issue) for issue in _open_issues(conn)]}
+                "runs": [dict(run) for run in _runs(conn)],
+                "open_issues": [dict(issue) for issue in _open_issues(conn)]}
 
     @app.get("/v1/instruments")
     async def instruments(conn: Conn, query: str = "") -> list[dict]:
@@ -157,7 +164,8 @@ def create_app(config: Config) -> FastAPI:
         data = FactorData(panel, view.fundamentals(ids, "last_12m"))
         newest = {name: float(data.get(name)[-1, 0]) for name in FACTORS} if len(panel.days) else {}
         row = conn.execute("SELECT * FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
-        return {**dict(row), "factors": {name: value if math.isfinite(value) else None for name, value in newest.items()}}
+        return {**dict(row), "factors": {name: value if math.isfinite(value) else None
+                                         for name, value in newest.items()}}
 
     @app.get("/v1/instruments/{instrument_id}/summary")
     async def summary(conn: Conn, instrument_id: int, as_of: date | None = None) -> dict:
@@ -182,17 +190,21 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/strategies/{strategy_id}", response_class=Page)
     async def strategy_page(conn: Conn, strategy_id: str) -> str:
         row, versions = strategy_or_404(conn, strategy_id)
-        models = {v["id"]: (model, _model_checks(conn, config, v, model)) for v in versions if (model := performance(conn, v["id"]))}
+        models = {v["id"]: (model, _model_checks(conn, config, v, model)) for v in versions
+                  if (model := performance(conn, v["id"]))}
         return strategy_pages.strategy_page(row, versions, models)
 
     @app.get("/signals", response_class=Page)
     async def signals_page(conn: Conn, saved: int | None = None, skipped: int | None = None) -> str:
-        note = f"Trade {saved} is saved. If it is wrong, run: uv run quant void {saved}" if saved else f"Signal {skipped} is skipped." if skipped else ""
+        note = f"Signal {skipped} is skipped." if skipped else ""
+        if saved:
+            note = f"Trade {saved} is saved. If it is wrong, run: uv run quant void {saved}"
         return show_signals(conn, note)
 
     def show_signals(conn: sqlite3.Connection, note: str = "", rejected: portfolio_pages.Rejected | None = None) -> str:
         decisions = {row["signal_id"]: row for row in journal(conn) if row["decision"]}
-        usual = {"traded_on": latest_trading_day(datetime.now(NEW_YORK).date()).isoformat(), "fee": f"{config.backtest.broker_fee_usd:g}"}
+        usual = {"traded_on": latest_trading_day(datetime.now(NEW_YORK).date()).isoformat(),
+                 "fee": f"{config.backtest.broker_fee_usd:g}"}
         return portfolio_pages.signals_page(list_signals(conn), decisions, all_reviews(conn), usual, note, rejected)
 
     @app.post("/signals/{signal_id}/trade", response_class=Page)
@@ -204,7 +216,8 @@ def create_app(config: Config) -> FastAPI:
                                              "side": signal["action"], "signal_id": signal_id})
             number = save_trade(conn, trade, config.backtest.broker_fee_usd, datetime.now(UTC))
         except (ValidationError, PortfolioError) as error:
-            return Page(show_signals(conn, rejected=portfolio_pages.Rejected(signal_id, portfolio_pages.explain(error), sent)), 422)
+            return Page(show_signals(conn, rejected=portfolio_pages.Rejected(signal_id, portfolio_pages.explain(error),
+                                                                             sent)), 422)
         return RedirectResponse(f"/signals?saved={number}", 303)
 
     @app.post("/signals/{signal_id}/skip", response_class=Page)
@@ -212,9 +225,11 @@ def create_app(config: Config) -> FastAPI:
         signal, sent = found_or_404(get_signal(conn, signal_id), "signal"), await form(request)
         try:
             undecided(signal)
-            skip_signal(conn, signal_id, NewDecision.model_validate({**sent, "decision": "skip"}).reasons, datetime.now(UTC))
+            skip_signal(conn, signal_id, NewDecision.model_validate({**sent, "decision": "skip"}).reasons,
+                        datetime.now(UTC))
         except (ValidationError, PortfolioError) as error:
-            return Page(show_signals(conn, rejected=portfolio_pages.Rejected(signal_id, portfolio_pages.explain(error), sent)), 422)
+            return Page(show_signals(conn, rejected=portfolio_pages.Rejected(signal_id, portfolio_pages.explain(error),
+                                                                             sent)), 422)
         return RedirectResponse(f"/signals?skipped={signal_id}", 303)
 
     @app.get("/portfolio", response_class=Page)
@@ -273,8 +288,10 @@ def create_app(config: Config) -> FastAPI:
         model, version = performance(conn, version_id), store.get_version(conn, version_id)
         if model is None or version is None:
             raise HTTPException(404, "This version has no model portfolio")
-        values = [{"date": day.date().isoformat(), **row} for day, row in zip(model.values.index, model.values.to_dict("records"), strict=True)]
-        return {"values": values, "positions": model.positions, "checks": [vars(c) for c in _model_checks(conn, config, version, model)]}
+        values = [{"date": day.date().isoformat(), **row}
+                  for day, row in zip(model.values.index, model.values.to_dict("records"), strict=True)]
+        return {"values": values, "positions": model.positions,
+                "checks": [vars(c) for c in _model_checks(conn, config, version, model)]}
 
     @app.get("/v1/signals")
     async def signals(conn: Conn, status: str | None = None) -> list[dict]:
@@ -308,6 +325,24 @@ def create_app(config: Config) -> FastAPI:
     @app.post("/v1/agent-runs/{run_id}/finish")
     async def end_run(conn: Conn, request: Request, run_id: int, result: RunResult) -> dict:
         return finish_run(conn, request.state.role, run_id, result, datetime.now(UTC))
+
+    @app.post("/v1/agent-program")
+    async def agent_is_alive(conn: Conn, request: Request, sign: SignOfLife) -> dict:
+        """The program of an agent sends this every minute."""
+        save_sign_of_life(conn, request.state.role, sign, datetime.now(UTC))
+        return {"status": "ok"}
+
+    if config.is_practice:
+        @app.post("/v1/practice/email")
+        async def practice_email(conn: Conn, reviews: dict[int, Review | None]) -> dict:
+            """Writes the emails that you would get about these signals to files, one for each day. Nothing is saved
+            or sent."""
+            by_day: dict[str, list[dict]] = {}
+            for signal in (found_or_404(get_signal(conn, number), "signal") for number in reviews):
+                by_day.setdefault(signal["date"], []).append(signal)
+            known = {number: review.model_dump() for number, review in reviews.items() if review}
+            mailer, page = FolderMailer(config.database.parent / "emails"), f"http://localhost:{PRACTICE_PORT}/signals"
+            return {"paths": [str(mailer.send(*signals_email(by_day[day], known, page))) for day in sorted(by_day)]}
 
     @app.get("/v1/agent-runs")
     async def runs(conn: Conn) -> list[dict]:
@@ -355,8 +390,10 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/v1/monitor/history")
     async def monitor_history(conn: Conn, days: int = 30) -> dict:
         since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-        return {"changes": [dict(row) for row in conn.execute("SELECT * FROM check_history WHERE changed_at >= ? ORDER BY id DESC", (since,))],
-                "scans": [dict(row) for row in conn.execute("SELECT * FROM scans WHERE finished_at >= ? ORDER BY date DESC", (since,))]}
+        return {"changes": [dict(row) for row in conn.execute("SELECT * FROM check_history WHERE changed_at >= ? "
+                                                              "ORDER BY id DESC", (since,))],
+                "scans": [dict(row) for row in conn.execute("SELECT * FROM scans WHERE finished_at >= ? ORDER BY date "
+                                                            "DESC", (since,))]}
 
     @app.get("/v1/monitor/alerts")
     async def alerts(conn: Conn) -> list[dict]:
@@ -388,7 +425,8 @@ def found_or_404[T](found: T | None, what: str) -> T:
     return found
 
 
-def _model_checks(conn: sqlite3.Connection, config: Config, version: sqlite3.Row | dict, model: Performance) -> list[CheckResult]:
+def _model_checks(conn: sqlite3.Connection, config: Config, version: sqlite3.Row | dict,
+                  model: Performance) -> list[CheckResult]:
     """How a trial is going, or whether a live version still does well enough."""
     if version["status"] == Status.PAPER:
         return trial_checks(conn, config, version["id"], model, model.values.index[-1].date())

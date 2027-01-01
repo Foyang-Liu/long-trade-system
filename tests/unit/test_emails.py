@@ -58,12 +58,14 @@ def test_an_email_is_sent_over_an_encrypted_connection(server):
     assert (message["To"], message["Subject"], message.get_content()) == ("you@example.com", "Hello", "Text\n")
 
 
-@pytest.mark.parametrize("problem", [smtplib.SMTPAuthenticationError(535, b"secret-word me@example.com"), OSError("me@example.com")])
+@pytest.mark.parametrize("problem", [smtplib.SMTPAuthenticationError(535, b"secret-word me@example.com"),
+                                     OSError("me@example.com")])
 def test_errors_say_what_to_check_without_secrets(server, monkeypatch, problem):
     monkeypatch.setattr(PretendServer, "problem", problem)
     with pytest.raises(EmailFailed, match=r"Check SMTP_") as error:
         SmtpMailer(SETTINGS).send("Hello", "Text")
-    assert "secret-word" not in str(error.value) and "example.com" not in str(error.value) and error.value.__suppress_context__
+    assert "secret-word" not in str(error.value) and "example.com" not in str(error.value)
+    assert error.value.__suppress_context__
 
 
 def test_a_dropped_connection_points_to_the_app_password(server, monkeypatch):
@@ -77,9 +79,11 @@ def test_settings_do_not_show_secrets():
 
 
 def signal(**changes):
-    return {"id": 7, "action": "buy", "symbol": "ABC", "name": "Abc Inc", "date": "2024-06-14", "reason": "rule", "is_trial": False,
+    return {"id": 7, "action": "buy", "symbol": "ABC", "name": "Abc Inc", "date": "2024-06-14", "reason": "rule",
+            "is_trial": False,
             "strategy_id": "test", "version": 1, "expires_on": "2024-06-28", "earliest_normal_sell": "2024-09-17",
-            "facts": {"close": 12.5, "return_12m_rank": 0.93, "price_vs_avg_200d": 0.18, "earnings_yield": None}, **changes}
+            "facts": {"close": 12.5, "return_12m_rank": 0.93, "price_vs_avg_200d": 0.18, "earnings_yield": None},
+            **changes}
 
 
 def test_a_trial_is_marked_in_the_subject_and_the_text():
@@ -91,16 +95,19 @@ def test_a_trial_is_marked_in_the_subject_and_the_text():
 
 def test_a_sell_email_explains_the_reason():
     facts = {"close": 40.0, "bought_on": "2024-01-02", "average_price": 100.0, "gain": -0.6}
-    subject, text = signals_email([signal(), signal(id=8, action="sell", reason="loss_limit", strategy_id=None, earliest_normal_sell=None, facts=facts)])
+    subject, text = signals_email([signal(), signal(id=8, action="sell", reason="loss_limit", strategy_id=None,
+                                                    earliest_normal_sell=None, facts=facts)])
     assert subject == "1 sell and 1 buy signals: ABC"
     assert text.index("SELL ABC") < text.index("BUY ABC") and "EARLY WARNING" in text and "-60% for you" in text
-    assert "quant sell ABC SHARES PRICE --signal 8" in text
+    assert "Nothing was bought or sold for you" in text and "http://localhost:8321/signals" in text
+    assert "until 2024-06-28" in text
 
 
 def test_facts_in_words():
     assert fact("return_12m_rank", 0.93) == "Return over 12 months: higher than 93% of the allowed stocks"
     assert fact("return_12m_rank", 1.0).endswith("the highest of all allowed stocks")
-    assert fact("debt_to_equity", 1.234) == "Debt compared with equity: 1.23" and fact("return_6m", None).endswith("not known")
+    assert fact("debt_to_equity", 1.234) == "Debt compared with equity: 1.23" and fact("return_6m",
+                                                                                       None).endswith("not known")
 
 
 def test_every_factor_has_a_name():
@@ -143,10 +150,12 @@ def test_strange_characters_are_explained_without_showing_them(monkeypatch, sett
 
 def test_a_certificate_error_is_not_blamed_on_the_password(server, monkeypatch):
     """Python's certificate error is also a ValueError, like the one for a special character."""
-    monkeypatch.setattr(PretendServer, "starttls", lambda *_, **__: (_ for _ in ()).throw(ssl.SSLCertVerificationError("mail.example.com")))
+    monkeypatch.setattr(PretendServer, "starttls", lambda *_,
+                        **__: (_ for _ in ()).throw(ssl.SSLCertVerificationError("mail.example.com")))
     with pytest.raises(EmailFailed, match="certificate") as error:
         SmtpMailer(SETTINGS).send("Hello", "Text")
-    assert "password" not in str(error.value) and "SMTP_HOST" in str(error.value) and "example.com" not in str(error.value)
+    assert "password" not in str(error.value) and "SMTP_HOST" in str(error.value)
+    assert "example.com" not in str(error.value)
 
 
 @pytest.mark.parametrize("settings, named, not_named", [
@@ -159,3 +168,65 @@ def test_a_special_character_names_the_right_setting(server, monkeypatch, settin
     with pytest.raises(EmailFailed) as error:
         SmtpMailer(replace(SETTINGS, **settings)).send("Hello", "Text")
     assert named in str(error.value) and not_named not in str(error.value)
+
+
+# With the Trader
+
+PAGE = "https://news.example/a"
+
+
+def review(verdict="buy", skip_reason=None, source=PAGE):
+    proof = {"text": "A takeover was signed.", "source": source, "quote": "Both boards signed the agreement."}
+    return {"verdict": verdict, "skip_reason": skip_reason, "proof": proof if skip_reason and source else None,
+            "summary": "Orders grow.", "would_prove_it_wrong": "Orders fall.",
+            "reasons_for": [{"text": "It grew by 10%.", "source": None}],
+            "reasons_against": [{"text": "A takeover was signed.", "source": source}]}
+
+
+def test_the_advice_stands_under_the_figures_of_the_service():
+    subject, text = signals_email([signal()], {7: review()})
+    assert subject == "Buy signal: ABC"
+    assert text.index("Closing price: 12.50") < text.index("The Trader's advice: BUY\n  Orders grow.") < text.index("Nothing was bought")
+    assert "For:      It grew by 10%. [no link]" in text
+    assert f"Against:  A takeover was signed. [1]\n  Wrong if: Orders fall.\n  [1] {PAGE}" in text
+
+
+def test_a_skipped_buy_is_one_line_with_its_proof():
+    signals = [signal(), signal(id=8, symbol="XYZ", name="Xyz Corp")]
+    subject, text = signals_email(signals, {7: review(source="https://news.example/b"),
+                                            8: review("skip", "being_acquired")})
+    assert subject == "Buy signal: ABC. Skipped: XYZ" and "BUY XYZ" not in text
+    line = "XYZ, Xyz Corp (signal 8, open until 2024-06-28): the company is being acquired. A takeover was signed. The page says: \"Both boards signed the agreement.\" [2]"
+    assert text.index("SKIPPED BY THE TRADER") < text.index(line) < text.index(f"[2] {PAGE}") < text.index("You can still follow")
+
+
+def test_a_sale_is_shown_in_full_even_if_the_trader_would_hold():
+    facts = {"close": 40.0, "bought_on": "2024-01-02", "average_price": 100.0, "gain": -0.6}
+    subject, text = signals_email([signal(action="sell", facts=facts, earliest_normal_sell=None)],
+                                  {7: review("hold", "wrong_data")})
+    assert subject == "Sell signal: ABC" and text.index("sell rule matches") < text.index("advice: HOLD, because the "
+                                                                                          "service's figures")
+
+
+def test_a_missing_review_is_said_only_if_the_trader_is_in_use():
+    assert "Not reviewed by the Trader" in signals_email([signal()], {})[1]
+    assert "Trader" not in signals_email([signal()])[1]
+
+
+def test_a_hold_shows_its_proof():
+    facts = {"close": 40.0, "bought_on": "2024-01-02", "average_price": 100.0, "gain": -0.6}
+    text = signals_email([signal(action="sell", facts=facts, earliest_normal_sell=None)],
+                         {7: review("hold", "being_acquired")})[1]
+    assert 'Proof:    A takeover was signed. The page says: "Both boards signed the agreement." [1]' in text
+
+
+def test_too_concentrated_needs_no_link():
+    given = {**review("skip", "too_concentrated", None), "reasons_for": []}
+    assert "): you would own too much of one sector.\n" in signals_email([signal(), signal(id=8, symbol="XYZ")],
+                                                                         {8: given})[1]
+
+
+def test_every_reason_to_skip_has_words():
+    from quant_service.advice.reviews import SkipReason
+    from quant_service.advice.texts import BECAUSE
+    assert set(BECAUSE) == set(SkipReason)

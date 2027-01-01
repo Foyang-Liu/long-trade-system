@@ -28,7 +28,8 @@ def expire_signals(conn: sqlite3.Connection, day: date) -> None:
 
 
 def buy_signal_is_open(conn: sqlite3.Connection, version_id: int, instrument_id: int) -> bool:
-    return conn.execute("SELECT 1 FROM signals WHERE status = 'new' AND action = 'buy' AND version_id = ? AND instrument_id = ?",
+    return conn.execute("SELECT 1 FROM signals WHERE status = 'new' AND action = 'buy' AND version_id = ? AND "
+                        "instrument_id = ?",
                         (version_id, instrument_id)).fetchone() is not None
 
 
@@ -37,11 +38,12 @@ def last_buy_signal(conn: sqlite3.Connection, version_id: int, instrument_id: in
                         (version_id, instrument_id)).fetchone()[0]
 
 
-def sell_signal_is_due(conn: sqlite3.Connection, signal: NewSignal, opened_on: date, day: date, settings: SignalSettings) -> bool:
+def sell_signal_is_due(conn: sqlite3.Connection, signal: NewSignal, opened_on: date, day: date,
+                       settings: SignalSettings) -> bool:
     """A new reason is always sent. The same one again only as a reminder, while you still hold the stock."""
     last = conn.execute(
-        "SELECT status, date FROM signals WHERE action = 'sell' AND instrument_id = ? AND reason = ? AND version_id IS ? "
-        "AND date >= ? ORDER BY date DESC LIMIT 1",
+        "SELECT status, date FROM signals WHERE action = 'sell' AND instrument_id = ? AND reason = ? AND version_id "
+        "IS ? AND date >= ? ORDER BY date DESC LIMIT 1",
         (signal.instrument_id, signal.reason, signal.version_id, opened_on.isoformat())).fetchone()
     if last is None:
         return True
@@ -50,15 +52,16 @@ def sell_signal_is_due(conn: sqlite3.Connection, signal: NewSignal, opened_on: d
 
 
 def save_signal(conn: sqlite3.Connection, signal: NewSignal, day: date, now: datetime, settings: SignalSettings) -> int:
-    """Save a signal together with the events that tell you and the Trader about it. Runs inside the caller's transaction."""
+    """Save a signal together with the events that tell you and the Trader about it. Runs inside the caller's
+    transaction."""
     expires = trading_day_after(day, settings.expire_after_trading_days)
     signal_id = conn.execute(
-        "INSERT INTO signals (version_id, instrument_id, date, action, reason, is_trial, facts, expires_on, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO signals (version_id, instrument_id, date, action, reason, is_trial, facts, expires_on, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (signal.version_id, signal.instrument_id, day.isoformat(), signal.action, signal.reason, signal.is_trial,
          json.dumps(signal.facts), expires.isoformat(), now.isoformat())).lastrowid
     for recipient in (Role.OWNER, Role.TRADER):
-        add_event(conn, EventType.SIGNAL_CREATED, {"signal_id": signal_id}, now, recipient)
+        add_event(conn, EventType.SIGNAL_CREATED, {"signal_id": signal_id, "action": signal.action}, now, recipient)
     return signal_id
 
 
@@ -76,8 +79,9 @@ def list_signals(conn: sqlite3.Connection, status: str | None = None, limit: int
 
 def _read(conn: sqlite3.Connection, where: str, params: tuple, limit: int = 1) -> list[dict]:
     rows = conn.execute(
-        "SELECT s.*, i.symbol, i.name, v.strategy_id, v.version, json_extract(v.rule, '$.min_holding_months') AS min_holding_months "
-        "FROM signals s JOIN instruments i ON i.id = s.instrument_id LEFT JOIN strategy_versions v ON v.id = s.version_id "
+        "SELECT s.*, i.symbol, i.name, v.strategy_id, v.version, json_extract(v.rule, '$.min_holding_months') AS "
+        "min_holding_months FROM signals s JOIN instruments i ON i.id = s.instrument_id LEFT JOIN strategy_versions v "
+        "ON v.id = s.version_id "
         f"WHERE {where} ORDER BY s.id DESC LIMIT ?", (*params, limit))
     return [{**dict(row), "is_trial": bool(row["is_trial"]), "facts": json.loads(row["facts"]),
              "earliest_normal_sell": _earliest_sell(row)} for row in rows]

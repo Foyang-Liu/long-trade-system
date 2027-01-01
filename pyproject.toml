@@ -1,12 +1,14 @@
 [project]
 name = "long-trade-system"
 version = "0.1.0"
-description = "Personal long-term trading assistant: quant trading service"
+description = "Personal long-term trading assistant: quant trading service and AI agents"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=2.25",
     "exchange-calendars>=4.13",
     "fastapi>=0.115",
-    "httpx>=0.27",
+    "httpx>=0.27",   # The agents call the service with it.
+    "httpx2>=2.18",  # The library under anthropic. Its errors tell whether a lost request may have cost money.
     "numpy>=2",
     "pandas>=2.2",
     "pydantic>=2.7",
@@ -17,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 quant = "quant_service.cli:main"
+agents = "agents.main:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.17"]
@@ -26,7 +29,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["quant_service"]
+packages = ["quant_service", "agents"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

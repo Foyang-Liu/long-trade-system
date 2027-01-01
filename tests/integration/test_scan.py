@@ -19,11 +19,13 @@ from quant_service.scanner.signals import list_signals
 
 START, END = "2023-02-01", "2024-01-31"  # Contains the split of S00 and the end of S01.
 ALWAYS = make_rule(buy_when={"all": [{"factor": "price_vs_avg_200d", "op": ">", "value": -10}]},
-                   sell_when={"any": [{"factor": "price_vs_avg_200d", "op": "<", "value": -10}]}, rank_by="price_vs_avg_200d", max_positions=3)
+                   sell_when={"any": [{"factor": "price_vs_avg_200d", "op": "<", "value": -10}]},
+                   rank_by="price_vs_avg_200d", max_positions=3)
 
 
 def model_trades(conn, version):
-    return sorted((p["instrument_id"], p["opened_on"], p["closed_on"], p["close_reason"], round(p["cost"]), p["proceeds"] and round(p["proceeds"]))
+    return sorted((p["instrument_id"], p["opened_on"], p["closed_on"], p["close_reason"], round(p["cost"]),
+                   p["proceeds"] and round(p["proceeds"]))
                   for p in performance(conn, version).positions)
 
 
@@ -31,9 +33,12 @@ def test_day_by_day_gives_the_same_trades_as_the_backtest(conn, market):
     version = put_on(conn, TREND_RULE)
     scan_days(conn, market, START, END)
     history = History.load(conn, market, date.fromisoformat(END))
-    result = history.simulate(TREND_RULE, evaluate(TREND_RULE, TREND_RULE.defaults(), history.data), history.row(pd.Timestamp(START)))
-    expected = sorted((int(t.instrument_id), str(t.opened_on.date()), None if pd.isna(t.closed_on) else str(t.closed_on.date()),
-                       None if t.reason == "still held" else str(t.reason), round(t.cost), None if pd.isna(t.closed_on) else round(t.proceeds))
+    result = history.simulate(TREND_RULE, evaluate(TREND_RULE, TREND_RULE.defaults(), history.data),
+                              history.row(pd.Timestamp(START)))
+    expected = sorted((int(t.instrument_id), str(t.opened_on.date()), None
+                       if pd.isna(t.closed_on) else str(t.closed_on.date()),
+                       None if t.reason == "still held" else str(t.reason), round(t.cost), None
+                       if pd.isna(t.closed_on) else round(t.proceeds))
                       for t in result.trades.itertuples())
     model = performance(conn, version)
     assert model_trades(conn, version) == expected
@@ -51,7 +56,8 @@ def test_a_scan_does_not_see_the_future(conn, market):
     assert found
     for table in ("events", "signals", "scans", "model_buys", "model_values"):
         conn.execute(f"DELETE FROM {table}")
-    for table, column in (("daily_prices", "date"), ("fundamentals", "known_at"), ("corporate_actions", "ex_date"), ("universe_members", "month")):
+    for table, column in (("daily_prices", "date"), ("fundamentals", "known_at"), ("corporate_actions", "ex_date"),
+                          ("universe_members", "month")):
         conn.execute(f"DELETE FROM {table} WHERE {column} > ?", (day.isoformat(),))
     conn.commit()
     scan(conn, market, day, evening(day), send=True)
@@ -86,10 +92,13 @@ def test_trial_and_live_signals_are_marked(conn, market):
     put_on(conn, ALWAYS)
     put_on(conn, make_rule(**{**ALWAYS.model_dump(), "strategy": "live-rule", "max_positions": 2}), "live")
     scan(conn, market, date(2023, 6, 14), evening("2023-06-14"), send=True)
-    assert sorted((s["strategy_id"], s["is_trial"]) for s in list_signals(conn)) == [("live-rule", False)] * 2 + [("test-rule", True)] * 3
+    assert sorted((s["strategy_id"], s["is_trial"])
+                  for s in list_signals(conn)) == [("live-rule", False)] * 2 + [("test-rule", True)] * 3
     signal = list_signals(conn)[0]
-    assert signal["expires_on"] == "2023-06-29" and signal["earliest_normal_sell"] == "2023-09-15"  # 19 June is a holiday.
-    assert [tuple(row) for row in conn.execute("SELECT recipient, COUNT(*) FROM events WHERE type = 'signal.created' GROUP BY recipient")] == [
+    # 19 June is a holiday.
+    assert signal["expires_on"] == "2023-06-29" and signal["earliest_normal_sell"] == "2023-09-15"
+    assert [tuple(row) for row in conn.execute("SELECT recipient, COUNT(*) FROM events WHERE type = 'signal.created' "
+                                               "GROUP BY recipient")] == [
         ("owner", 5), ("trader", 5)]
 
 
@@ -138,19 +147,22 @@ def own(conn, symbol="S02", day="2023-06-15", signal=None, price=None):
 
 
 def fall_to(conn, symbol, factor, since):
-    conn.execute("UPDATE daily_prices SET open = open * ?, high = high * ?, low = low * ?, close = close * ?, close_with_dividends = "
-                 "close_with_dividends * ?, close_as_traded = close_as_traded * ? WHERE date >= ? AND instrument_id = "
+    conn.execute("UPDATE daily_prices SET open = open * ?, high = high * ?, low = low * ?, close = close * ?, "
+                 "close_with_dividends = close_with_dividends * ?, close_as_traded = close_as_traded * ? WHERE date "
+                 ">= ? AND instrument_id = "
                  "(SELECT id FROM instruments WHERE symbol = ?)", (*[factor] * 6, since, symbol))
     conn.commit()
 
 
 def sells(conn):
-    return [(s["symbol"], s["date"], s["reason"], s["strategy_id"]) for s in reversed(list_signals(conn)) if s["action"] == "sell"]
+    return [(s["symbol"], s["date"], s["reason"], s["strategy_id"]) for s in reversed(list_signals(conn))
+            if s["action"] == "sell"]
 
 
 def test_your_own_date_and_price_decide_when_to_sell(conn, market):
     """The rule wants to sell every day, but may only after your 3 months."""
-    rule = make_rule(**{**ALWAYS.model_dump(), "sell_when": {"any": [{"factor": "price_vs_avg_200d", "op": ">", "value": -10}]}})
+    rule = make_rule(**{**ALWAYS.model_dump(), "sell_when": {"any": [{"factor": "price_vs_avg_200d", "op": ">",
+                                                                      "value": -10}]}})
     version = put_on(conn, rule)
     scan(conn, market, date(2023, 6, 14), evening("2023-06-14"), send=True)
     signal = list_signals(conn)[0]
@@ -190,7 +202,8 @@ def test_a_collapse_reported_on_a_missed_day_is_not_lost(conn, market):
     own(conn, "S02")
     stock = conn.execute("SELECT id FROM instruments WHERE symbol = 'S02'").fetchone()[0]
     scan(conn, market, date(2023, 8, 8), evening("2023-08-08"), send=True)
-    conn.execute("UPDATE fundamentals SET total_equity = -5 WHERE instrument_id = ? AND known_at = '2023-08-10'", (stock,))
+    conn.execute("UPDATE fundamentals SET total_equity = -5 WHERE instrument_id = ? AND known_at = '2023-08-10'",
+                 (stock,))
     conn.commit()
     scan_days(conn, market, "2023-08-09", "2023-08-10", send=False)
     scan(conn, market, date(2023, 8, 11), evening("2023-08-11"), send=True)
@@ -201,10 +214,12 @@ def test_signals_expire_after_ten_trading_days(conn, market):
     put_on(conn, ALWAYS)
     scan(conn, market, date(2023, 6, 14), evening("2023-06-14"), send=True)
     for day, status in (("2023-06-29", "new"), ("2023-06-30", "expired")):
-        scan(conn, market, date.fromisoformat(day), evening(day), send=False) if day == "2023-06-30" else scan_days(conn, market, "2023-06-15", day)
+        scan(conn, market, date.fromisoformat(day), evening(day),
+             send=False) if day == "2023-06-30" else scan_days(conn, market, "2023-06-15", day)
         first_day = [s for s in list_signals(conn) if s["date"] == "2023-06-14"]
         assert {s["status"] for s in first_day} == {status}
-    assert json.loads(conn.execute("SELECT payload FROM events LIMIT 1").fetchone()[0]) == {"signal_id": 1}
+    assert json.loads(conn.execute("SELECT payload FROM events LIMIT 1").fetchone()[0]) == {"signal_id": 1,
+                                                                                            "action": "buy"}
 
 
 def test_a_report_delivered_a_day_late_still_warns_and_reminds(conn, market):
@@ -231,7 +246,8 @@ def test_the_loss_limit_is_sent_after_an_earlier_collapse(conn, market):
     conn.execute("UPDATE fundamentals SET total_equity = -5 WHERE known_at = '2023-08-10'")
     fall_to(conn, "S02", 0.3, "2023-08-16")
     scan_days(conn, market, "2023-08-10", "2023-08-18")
-    assert [(day, reason) for _, day, reason, _ in sells(conn)] == [("2023-08-10", "financial_collapse"), ("2023-08-16", "loss_limit")]
+    assert [(day, reason) for _, day, reason, _ in sells(conn)] == [("2023-08-10", "financial_collapse"),
+                                                                    ("2023-08-16", "loss_limit")]
 
 
 def test_a_trial_never_starts_before_its_own_date(conn, market):
@@ -254,7 +270,8 @@ def test_a_watched_stock_on_the_list_is_signalled_even_if_the_model_has_no_room(
 
 
 def test_a_skipped_warning_does_not_hide_the_rules_own_sell_signal(conn, market):
-    rule = make_rule(**{**ALWAYS.model_dump(), "sell_when": {"any": [{"factor": "price_vs_avg_200d", "op": ">", "value": -10}]}})
+    rule = make_rule(**{**ALWAYS.model_dump(), "sell_when": {"any": [{"factor": "price_vs_avg_200d", "op": ">",
+                                                                      "value": -10}]}})
     put_on(conn, rule)
     scan(conn, market, date(2023, 6, 14), evening("2023-06-14"), send=True)
     signal = list_signals(conn)[0]

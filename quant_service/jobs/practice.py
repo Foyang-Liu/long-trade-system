@@ -23,9 +23,11 @@ from quant_service.rules.spec import Rule
 from quant_service.scanner.scan import scan
 
 # Everything that belongs to you or to the real service, children first.
-EMPTIED = ("trader_reviews", "agent_runs", "decisions", "trades", "signals", "instrument_preferences", "scans", "model_positions", "model_buys", "model_values",
+EMPTIED = ("trader_reviews", "agent_runs", "agent_programs", "decisions", "trades", "signals", "instrument_preferences",
+           "scans", "model_positions", "model_buys", "model_values",
            "jobs", "events", "emails", "service_runs", "check_status", "check_history", "alerts",
-           "check_results", "experiment_trials", "experiments", "strategy_status_history", "strategy_versions", "strategies")
+           "check_results", "experiment_trials", "experiments", "strategy_status_history", "strategy_versions",
+           "strategies")
 
 
 @dataclass(frozen=True)
@@ -49,7 +51,8 @@ def practise(config: Config, rule: Rule, days: int) -> Practice:
         last = last_good_day(source, config.mode)
         if last is None:
             raise NotEnoughData("No market data yet. Run: quant update")
-        known = source.execute("SELECT chosen_params FROM strategy_versions WHERE rule_hash = ?", (store.rule_hash(rule),)).fetchone()
+        known = source.execute("SELECT chosen_params FROM strategy_versions WHERE rule_hash = ?",
+                               (store.rule_hash(rule),)).fetchone()
         if folder.exists():
             shutil.rmtree(folder)
         folder.mkdir(parents=True)

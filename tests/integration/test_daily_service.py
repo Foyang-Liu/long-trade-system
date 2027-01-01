@@ -2,6 +2,7 @@
 import gzip
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -14,14 +15,17 @@ from quant_service.calendar import trading_days
 from quant_service.db import connect
 from quant_service.jobs import queue, service, worker
 from quant_service.jobs.queue import JobKind, last_job
-from quant_service.jobs.service import AlreadyRunning, Service, only_one, work
+from quant_service.jobs.service import Service, only_one, work
 from quant_service.jobs.worker import Tools, daily_key, due_day, plan
+from quant_service.lock import AlreadyRunning
 from quant_service.monitor.backup import BackupUnusable, back_up, restore
 from quant_service.monitor.service_runs import last_service_run, service_started
+from quant_service.notifier.deliver import deliver
 from quant_service.scanner.signals import list_signals
 
 ALWAYS = make_rule(buy_when={"all": [{"factor": "price_vs_avg_200d", "op": ">", "value": -10}]},
-                   sell_when={"any": [{"factor": "price_vs_avg_200d", "op": "<", "value": -10}]}, rank_by="price_vs_avg_200d", max_positions=3)
+                   sell_when={"any": [{"factor": "price_vs_avg_200d", "op": "<", "value": -10}]},
+                   rank_by="price_vs_avg_200d", max_positions=3)
 
 
 @pytest.fixture
@@ -45,7 +49,8 @@ def deliver_prices(fake, last, skip=()):
     for day, _ in trading_days(date(2024, 7, 2), last):
         if day not in known:
             fake.tables["funds"].append(price("SPY", day, 510, lastupdated=day))
-            fake.tables["stocks"] += [price(t, day, 60, lastupdated=day) for t in TICKERS if t != "S01" and t not in skip]
+            fake.tables["stocks"] += [price(t, day, 60, lastupdated=day) for t in TICKERS if t != "S01"
+                                      and t not in skip]
 
 
 def test_the_job_starts_after_the_final_delivery():
@@ -72,7 +77,8 @@ def test_missed_days_are_caught_up_and_only_the_newest_sends(conn, market, fake,
     deliver_prices(fake, date(2024, 7, 9))
     run_at(conn, market, tools, evening("2024-07-09"))
     scans = [(row["date"], row["sent"]) for row in conn.execute("SELECT date, sent FROM scans ORDER BY date")]
-    assert scans == [("2024-07-01", 1), ("2024-07-02", 0), ("2024-07-03", 0), ("2024-07-05", 0), ("2024-07-08", 0), ("2024-07-09", 1)]
+    assert scans == [("2024-07-01", 1), ("2024-07-02", 0), ("2024-07-03", 0), ("2024-07-05", 0), ("2024-07-08", 0),
+                     ("2024-07-09", 1)]
     assert first == 3 and {s["date"] for s in list_signals(conn)} <= {"2024-07-01", "2024-07-09"}
     assert conn.execute("SELECT COUNT(*) FROM model_values WHERE version_id = ?", (version,)).fetchone()[0] == 6
 
@@ -89,7 +95,8 @@ def test_late_data_is_tried_again_for_three_hours_and_then_skipped(conn, market,
     deliver_prices(fake, date(2024, 7, 3))
     fake.tables["stocks"] += [price(t, "2024-07-02", 60, lastupdated="2024-07-03") for t in TICKERS[5:]]
     assert run_at(conn, market, tools, evening("2024-07-03"))["status"] == "done"
-    assert [row[0] for row in conn.execute("SELECT date FROM scans WHERE date > '2024-07-01' ORDER BY date")] == ["2024-07-03"]
+    scans = conn.execute("SELECT date FROM scans WHERE date > '2024-07-01' ORDER BY date")
+    assert [row[0] for row in scans] == ["2024-07-03"]
 
 
 def test_a_crash_is_tried_three_times(conn, market, tools, monkeypatch):
@@ -123,18 +130,32 @@ def test_signals_wait_until_email_works_again(conn, market, tools, inbox):
     assert inbox.emails == []
     run_at(conn, market, tools, NOW + timedelta(minutes=5))
     assert len(inbox.emails) == 1
-    # The Trader's copies wait until the Trader fetches them.
-    assert sorted(tuple(row) for row in conn.execute("SELECT DISTINCT recipient, status FROM events")) == [("owner", "confirmed"), ("trader", "pending")]
+    # You know about them now, so the Trader does not start on them any more.
+    assert sorted(tuple(row)
+                  for row in conn.execute("SELECT DISTINCT recipient, status FROM events")) == [("owner", "confirmed"),
+                                                                                                ("trader", "expired")]
 
 
-def test_the_service_stops_trying_after_24_hours(conn, market, tools, inbox):
+def test_the_service_stops_trying_after_about_a_day_of_failures(conn, market, tools, inbox):
     put_on(conn, ALWAYS)
     inbox.broken = True
-    run_at(conn, market, tools, NOW)
+    now, tries = NOW, 0
+    run_at(conn, market, tools, now)
+    next_try = "SELECT next_try_at FROM events WHERE recipient = 'owner' AND status = 'pending'"
+    while waiting := conn.execute(next_try).fetchone():
+        now, tries = datetime.fromisoformat(waiting[0]), tries + 1
+        assert deliver(conn, inbox, now) == 0
+    assert (now - NOW, tries) == (timedelta(hours=22, minutes=20), 7)
     inbox.broken = False
-    from quant_service.notifier.deliver import deliver
-    assert deliver(conn, inbox, NOW + timedelta(hours=25)) == 0 and inbox.emails == []
-    assert conn.execute("SELECT DISTINCT status FROM events").fetchone()[0] == "expired"
+    assert deliver(conn, inbox, now + timedelta(hours=7)) == 0 and inbox.emails == []
+
+
+def test_without_email_old_signals_do_not_pile_up(conn, market, provider, inbox):
+    """Otherwise they would all arrive on the day when you set it up."""
+    put_on(conn, ALWAYS)
+    run_at(conn, market, Tools(provider, None), NOW)
+    assert deliver(conn, None, NOW + timedelta(hours=25)) == 0
+    assert deliver(conn, inbox, NOW + timedelta(hours=26)) == 0 and inbox.emails == []
 
 
 def test_the_backup_can_be_restored_and_old_ones_go(conn, market, tools, tmp_path):
@@ -162,6 +183,53 @@ def test_the_weekly_summary_comes_on_sunday(conn, market, fake, tools, inbox):
         run_at(conn, market, tools, datetime(2024, 7, 7, 12, minute, tzinfo=UTC))  # 08:00 in New York.
     summary, = [text for subject, text in inbox.emails if "Weekly" in subject]
     assert "Scans finished: 4 of 4 trading days" in summary and "3 buy (trial)" in summary and "1 paper" in summary
+
+
+def test_a_mac_that_slept_on_sunday_sends_the_summary_later(conn, market, fake, tools, inbox):
+    """Asleep from Friday night to Tuesday. The summary is still about the week before that Sunday, and comes once."""
+    service_started(conn, NOW)
+    put_on(conn, ALWAYS)
+    deliver_prices(fake, date(2024, 7, 5))
+    run_at(conn, market, tools, NOW)
+    run_at(conn, market, tools, datetime(2024, 7, 6, 4, tzinfo=UTC))
+    deliver_prices(fake, date(2024, 7, 8))
+    for hour in (9, 10):
+        run_at(conn, market, tools, datetime(2024, 7, 9, hour, tzinfo=UTC))
+    summary, = [text for subject, text in inbox.emails if "Weekly" in subject]
+    assert "Scans finished: 4 of 4 trading days" in summary  # Monday 8 July belongs to the next one.
+    for hour in (9, 10):  # Closed for two weeks: only the newest summary comes.
+        run_at(conn, market, tools, datetime(2024, 7, 23, hour, tzinfo=UTC))
+    assert sum("Weekly" in subject for subject in inbox.subjects) == 2
+
+
+def test_a_new_service_sends_no_summary_about_the_time_before_it(conn, market, tools, inbox):
+    service_started(conn, datetime(2024, 7, 9, 8, tzinfo=UTC))
+    run_at(conn, market, tools, datetime(2024, 7, 9, 9, tzinfo=UTC))
+    assert not any("Weekly" in subject for subject in inbox.subjects)
+
+
+def test_the_nightly_job_deletes_old_logs_of_the_agents(conn, market, tools):
+    """They hold excerpts of licensed data, so they must also go when the agents are never started again."""
+    logs = market.database.parent / "agent-runs"
+    old, new = logs / "20240301-120000-practice", logs / "20240601-120000-practice"
+    old.mkdir(parents=True)
+    new.mkdir()
+    run_at(conn, market, tools, NOW)
+    assert not old.exists() and new.exists()
+
+
+def test_every_job_runs_while_the_mac_is_kept_awake(conn, market, tools, monkeypatch):
+    awake, seen = [], []
+
+    @contextmanager
+    def kept_awake():
+        awake.append(True)
+        yield
+        awake.clear()
+    monkeypatch.setattr(worker, "kept_awake", kept_awake)
+    monkeypatch.setattr(worker, "_run", lambda *given: seen.append(bool(awake)))
+    run_at(conn, market, tools, NOW)
+    assert len(seen) >= 2 and all(seen) and not awake
 
 
 # The running program
@@ -214,7 +282,8 @@ def test_the_outside_watcher_hears_about_every_day(conn, market, tools, monkeypa
     run_at(conn, watched, tools, NOW)
     assert set(pings) == {"https://watcher.example/day"}
     pings.clear()
-    run_at(conn, watched, tools, datetime(2024, 7, 5, 4, 30, tzinfo=UTC))  # The night after the holiday, with no data for 3 July.
+    # The night after the holiday, with no data for 3 July.
+    run_at(conn, watched, tools, datetime(2024, 7, 5, 4, 30, tzinfo=UTC))
     assert pings == [] and last_job(conn, JobKind.DAILY)["key"] == daily_key(date(2024, 7, 3))
 
 

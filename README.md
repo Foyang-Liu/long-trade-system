@@ -5,6 +5,7 @@ A personal assistant that watches the US stock market for opportunities worth ho
 - [High-level design](docs/high-level-design.md)
 - [Quant trading service design](docs/quant-service-design.md)
 - [AI agents design](docs/agents-design.md)
+- [Running it on your Mac](docs/mac-setup.md), and later [on AWS](docs/aws-setup-plan.md)
 
 ## What works today
 
@@ -15,7 +16,7 @@ The quant trading service, steps 1 to 4:
 3. It trains a rule: it finds good values for the rule's parameters, tests them on years it has not seen, and decides with fixed checks whether the rule passes.
 4. Every trading day it scans the market with the strategies that passed, emails you the signals, watches the stocks you own, and tells you when something breaks.
 
-The AI agents do not exist yet. The service is ready for them: it has keys, a place for their reviews, and a limit on what they may spend. Until they exist, it emails you directly.
+The first AI agent, the Trader, reviews every signal before it is emailed to you, and it can review practice signals (see [Try the AI Trader](#try-the-ai-trader)). It is optional: without it, or when it fails, you get the plain signals.
 
 ## Run it
 
@@ -37,10 +38,39 @@ It starts with Sharadar's free sample: 30 large companies and the last 5 years. 
 
 ```sh
 uv run quant practice strategies/us-trend-12m.yaml    # play the last 120 trading days
-uv run quant --practice serve                         # look around, then stop it with Ctrl+C
+uv run quant --practice serve                         # http://localhost:8322/signals, stop it with Ctrl+C
 ```
 
 This works on a copy, as if the rule were on its paper trial. Nothing is sent: the emails are written to `data/practice/emails`. You need it to see signals on the free sample, because no strategy can really pass there.
+
+## Try the AI Trader
+
+The Trader reads a signal, the company's filings and recent news. Then it advises you to follow the signal or not, with links. The first time:
+
+1. Run `uv run quant keys`. It makes the file `.env.agents`, the only file with secrets that the AI program reads.
+2. Create a key at [platform.claude.com](https://platform.claude.com/settings/keys), with at least $5 of credit, and set a monthly spend limit there. This is separate from a Claude subscription.
+3. Put it in `.env.agents` as `ANTHROPIC_API_KEY`, and your email address as `SEC_CONTACT`. The SEC asks who opens its filings.
+
+Then, after `quant practice` from above:
+
+```sh
+uv run quant --practice serve    # in one terminal window
+uv run agents practice           # in a second one: reviews the newest 3 signals, and shows the emails you would get
+uv run agents cases              # 20 made-up signals with a known right answer
+```
+
+One review takes a few minutes and should cost $0.04 to $0.18. It stops before it passes $0.50, and all agents together stop at $10 a month, practice and made-up cases included. The reviews and a log of every step are in `data/agent-runs`. The practice signals are weeks old, and the news and some filings are newer, so this shows that the Trader works, not that its advice is good.
+
+The model and the cost limits are in `config.yaml`.
+
+**In the daily run.** Once `.env.agents` is filled in, `deploy/mac.sh start` runs the Trader in the background, next to the service. By hand, run `uv run agents run` in a second terminal window.
+
+```sh
+uv run agents status       # whether it runs, what waits, and what was spent this month
+uv run agents review 12    # review one signal now, also if it failed before
+```
+
+The email about new signals waits until the reviews are done, for up to 3 hours. After that you get it without them. To switch the Trader off, set `review_signals: false` in `config.yaml` and run `deploy/mac.sh start` again.
 
 ## Run it every day
 
@@ -49,7 +79,7 @@ uv run quant daily    # by hand: download, scan and send now
 uv run quant run      # all day: does the same at 23:45 New York time, and serves the web pages
 ```
 
-`quant run` must stay on, so in the end it belongs on a machine that is always on. If the machine was off, the next start catches up. Only the newest day sends signals.
+If the machine was off or asleep, `quant run` catches up afterwards. Only the newest day sends signals.
 
 **Emails.** Copy `.env.example` to `.env`, fill in the SMTP lines, and try `uv run quant test-email`. Without them, everything works except emails. Signals are always at http://localhost:8321/signals.
 
@@ -57,13 +87,13 @@ uv run quant run      # all day: does the same at 23:45 New York time, and serve
 
 | Setting | Expect a sign | Warn after |
 |---|---|---|
-| `WATCHER_ALIVE_URL` | Every 5 minutes | 30 minutes |
-| `WATCHER_DAILY_URL` | Every day | 10 hours |
+| `WATCHER_ALIVE_URL` | Every 5 minutes | 30 minutes. Leave it empty on a laptop that sleeps |
+| `WATCHER_DAILY_URL` | Every day | 10 hours, or 2 days on a laptop |
 
-**Start it by itself.** Replace the words in capitals in the file for your system. `which uv` gives the path for `UV`.
+**Start it by itself.**
 
-- Mac: copy `deploy/com.long-trade-system.quant.plist` to `~/Library/LaunchAgents/`, then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.long-trade-system.quant.plist`. The Mac must not go to sleep.
-- Linux: copy `deploy/quant.service` to `/etc/systemd/system/`, then run `sudo systemctl enable --now quant`.
+- Mac: run `deploy/mac.sh start`. The Mac may sleep. See [running it on your Mac](docs/mac-setup.md).
+- Linux: replace the words in capitals in `deploy/quant.service` (`which uv` gives the path for `UV`), copy it to `/etc/systemd/system/`, then run `sudo systemctl enable --now quant`.
 
 **Backups** are made every night in `data/backups` and kept for 30 days. They are on the same disk, so copy one elsewhere now and then. To go back to one, stop `quant run` and `quant serve`, then run `uv run quant restore data/backups/NAME`. The database it replaces is kept next to it. Do not copy the file by hand: leftover files of the old database would damage it.
 
@@ -121,7 +151,7 @@ uv run ruff check .                # code checks
 uv run pytest                      # all tests, without internet, about 2.5 minutes
 uv run pytest tests/unit           # one part at a time, about 15 seconds
 uv run pytest tests/integration    # parts working together, about 100 seconds
-uv run pytest -m live              # checks the real Sharadar sample, needs internet
+uv run pytest -m live              # checks the real Sharadar sample and SEC filings, needs internet
 ```
 
 The tests use made-up companies and never touch your database.
@@ -142,5 +172,6 @@ The tests use made-up companies and never touch your database.
 | `quant_service/api` | HTTP API, login and who may do what |
 | `quant_service/advice` | What the AI agents hand in, what they cost, and the facts they get |
 | `quant_service/db` | Database tables |
+| `agents/` | The AI agents: a program of its own that uses the service's API |
 | `deploy/` | Files that start the service by itself |
 | `data/` | The database, reports and backups. Not in git |

@@ -45,7 +45,8 @@ class NewTrade(BaseModel):
 
 
 def save_trade(conn: sqlite3.Connection, trade: NewTrade, usual_fee: float, now: datetime) -> int:
-    return record_trade(conn, trade.symbol, trade.side, trade.shares, trade.price, usual_fee if trade.fee is None else trade.fee,
+    return record_trade(conn, trade.symbol, trade.side, trade.shares, trade.price,
+                        usual_fee if trade.fee is None else trade.fee,
                         now, trade.traded_on, trade.signal_id)
 
 
@@ -59,14 +60,16 @@ def record_trade(conn: sqlite3.Connection, symbol: str, side: Side, shares: floa
     if day > today:
         raise PortfolioError(f"{day} is in the future")
     if not is_trading_day(day):
-        raise PortfolioError(f"The US market was closed on {day}. Correct the date. On the command line, add --date YYYY-MM-DD")
+        raise PortfolioError(f"The US market was closed on {day}. Correct the date. On the command line, add --date "
+                             "YYYY-MM-DD")
     instrument = find_instrument(conn, symbol)
     if instrument is None:
         raise PortfolioError(f"No stock with symbol {symbol.upper()} is stored, so it could not be watched for you")
     if signal_id is not None:
         signal = get_signal(conn, signal_id)
         if signal is None or signal["instrument_id"] != instrument["id"] or signal["action"] != side:
-            raise PortfolioError(f"Signal {signal_id} is not a {side} signal for {instrument['symbol']}. See: quant signals")
+            raise PortfolioError(f"Signal {signal_id} is not a {side} signal for {instrument['symbol']}. See: quant "
+                                 "signals")
     with conn:
         trade_id = conn.execute(
             "INSERT INTO trades (instrument_id, signal_id, side, traded_on, shares, price, fees, created_at) "

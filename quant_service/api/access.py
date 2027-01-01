@@ -17,10 +17,13 @@ COOKIE_SECONDS = 365 * 24 * 3600
 WITHOUT_KEY = {("GET", "/v1/health"), ("GET", "/login"), ("POST", "/login")}
 TRADER_MAY = {("GET", "/v1/events"), ("POST", "/v1/events/{event_id}/confirm"), ("POST", "/v1/agent-runs"),
               ("POST", "/v1/agent-runs/{run_id}/finish"), ("GET", "/v1/signals/{signal_id}/briefing"),
-              ("POST", "/v1/signals/{signal_id}/review"), ("GET", "/v1/instruments/{instrument_id}/summary")}
+              ("POST", "/v1/signals/{signal_id}/review"), ("POST", "/v1/agent-program"), ("POST", "/v1/practice/email"),
+              ("GET", "/v1/instruments/{instrument_id}/summary")}
 # These would be meaningless or misleading from you: they are the Trader's own work.
-NOT_FOR_OWNER = {("POST", "/v1/events/{event_id}/confirm"), ("POST", "/v1/agent-runs"), ("POST", "/v1/agent-runs/{run_id}/finish"),
-                 ("POST", "/v1/signals/{signal_id}/review")}
+NOT_FOR_OWNER = {("POST", "/v1/events/{event_id}/confirm"), ("POST", "/v1/agent-runs"),
+                 ("POST", "/v1/agent-runs/{run_id}/finish"),
+                 ("POST", "/v1/signals/{signal_id}/review"), ("POST", "/v1/agent-program"),
+                 ("POST", "/v1/practice/email")}
 
 
 class LoginNeeded(Exception):
@@ -36,7 +39,8 @@ def check_access(keys: Keys, request: Request) -> None:
     if role is None:
         if not request.url.path.startswith("/v1"):
             raise LoginNeeded
-        raise HTTPException(401, "Send your key as: Authorization: Bearer KEY" if keys.owner else "No keys are set up yet. Run: quant keys")
+        raise HTTPException(401, "Send your key as: Authorization: Bearer KEY" if keys.owner
+                            else "No keys are set up yet. Run: quant keys")
     if (role == Role.OWNER and endpoint in NOT_FOR_OWNER) or (role == Role.TRADER and endpoint not in TRADER_MAY):
         raise HTTPException(403, f"The {role} may not do this")
     request.state.role = role
@@ -45,7 +49,8 @@ def check_access(keys: Keys, request: Request) -> None:
 def _role(keys: Keys, request: Request) -> Role | None:
     scheme, _, sent = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() == "bearer":
-        return next((role for role, key in ((Role.OWNER, keys.owner), (Role.TRADER, keys.trader)) if key and same(sent, key)), None)
+        known = ((Role.OWNER, keys.owner), (Role.TRADER, keys.trader))
+        return next((role for role, key in known if key and same(sent, key)), None)
     cookie = request.cookies.get(COOKIE)
     if not (keys.owner and cookie and same(cookie, login_cookie(keys.owner))):
         return None
@@ -66,5 +71,6 @@ def same(sent: str, expected: str) -> bool:
 def own_page(address: str) -> str:
     """Where to go after logging in. Never to another website."""
     parts = urlsplit(address)
-    is_ours = address.startswith("/") and not address.startswith("//") and "\\" not in address and not parts.netloc and address.isprintable()
+    is_path = address.startswith("/") and not address.startswith("//") and "\\" not in address
+    is_ours = is_path and not parts.netloc and address.isprintable()
     return address if is_ours else "/status"

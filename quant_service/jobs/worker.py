@@ -3,8 +3,9 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
+from quant_service.advice.run_files import delete_old_run_files, run_files_folder
 from quant_service.calendar import NEW_YORK, latest_complete_day
 from quant_service.config import Config
 from quant_service.db.queries import last_good_day
@@ -13,9 +14,10 @@ from quant_service.ingestion.load import update
 from quant_service.ingestion.quality import LowCoverage
 from quant_service.ingestion.sharadar import ProviderError, Sharadar
 from quant_service.jobs import queue
+from quant_service.jobs.awake import kept_awake
 from quant_service.jobs.queue import JobKind
 from quant_service.monitor.backup import back_up
-from quant_service.monitor.service_runs import last_service_run
+from quant_service.monitor.service_runs import first_service_start
 from quant_service.monitor.watcher import ping
 from quant_service.monitor.weekly import weekly_summary
 from quant_service.notifier.mailer import EmailFailed, Mailer, failing_since, send_email
@@ -50,10 +52,18 @@ def plan(conn: sqlite3.Connection, now: datetime) -> None:
     day, night = due_day(now), (now + AFTER_DELIVERY).astimezone(NEW_YORK).date() - timedelta(days=1)
     queue.add_job(conn, daily_key(day), JobKind.DAILY, {"day": day.isoformat()}, now)
     queue.add_job(conn, f"backup:{night}", JobKind.BACKUP, {"day": night.isoformat()}, now)
+    sunday, began = _last_weekly(now), first_service_start(conn)
+    if began and began < sunday:  # A Mac that was asleep on Sunday sends it later. Only the newest one is sent.
+        queue.add_job(conn, f"weekly:{sunday.date()}", JobKind.WEEKLY, {"until": sunday.astimezone(UTC).isoformat()},
+                      now)
+
+
+def _last_weekly(now: datetime) -> datetime:
+    """The newest Sunday at 08:00 in New York that has passed."""
     local = now.astimezone(NEW_YORK)
-    run = last_service_run(conn)
-    if local.weekday() == SUNDAY and local.time() >= WEEKLY_AT and run:
-        queue.add_job(conn, f"weekly:{local.date()}", JobKind.WEEKLY, {}, now)
+    sunday = local.date() - timedelta(days=(local.weekday() - SUNDAY) % 7)
+    due = datetime.combine(sunday, WEEKLY_AT, NEW_YORK)
+    return due if due <= now else datetime.combine(sunday - timedelta(days=7), WEEKLY_AT, NEW_YORK)
 
 
 def run_next(conn: sqlite3.Connection, config: Config, tools: Tools, now: datetime) -> bool:
@@ -63,7 +73,8 @@ def run_next(conn: sqlite3.Connection, config: Config, tools: Tools, now: dateti
         return False
     settings = config.service
     try:
-        _run(conn, config, tools, job, now)
+        with kept_awake():
+            _run(conn, config, tools, job, now)
     except (ProviderError, LowCoverage) as error:
         _failed(conn, job, error, now, timedelta(minutes=settings.retry_data_minutes), settings.retry_data_times + 1)
     except EmailFailed as error:
@@ -83,7 +94,8 @@ def _failed(conn: sqlite3.Connection, job: sqlite3.Row, error: Exception, now: d
     so_far = job["crashes"] + 1 if crashed else job["attempts"] - job["crashes"]
     again = gap if so_far < tries else None
     queue.fail(conn, job["id"], describe(error), now, again, crashed)
-    log.warning("Job %s failed: %s. %s", job["key"], describe(error), f"Next try in {gap}" if again else "It is given up")
+    log.warning("Job %s failed: %s. %s", job["key"], describe(error), f"Next try in {gap}"
+                if again else "It is given up")
 
 
 def _run(conn: sqlite3.Connection, config: Config, tools: Tools, job: sqlite3.Row, now: datetime) -> None:
@@ -94,11 +106,13 @@ def _run(conn: sqlite3.Connection, config: Config, tools: Tools, job: sqlite3.Ro
         if watcher:
             ping(watcher.daily_url)
     elif kind == JobKind.BACKUP:
+        # Here, so that it also happens without the agents.
+        delete_old_run_files(run_files_folder(config.database), now)
         back_up(config.database, date.fromisoformat(payload["day"]), config.service.keep_backups_days)
         if watcher and not missed_days(conn, due_day(now)):
             ping(watcher.daily_url)  # So that weekends and holidays give a sign too.
     elif tools.mailer:
-        subject, text = weekly_summary(conn, now)
+        subject, text = weekly_summary(conn, datetime.fromisoformat(payload.get("until", now.isoformat())))
         if not send_email(conn, tools.mailer, subject, text, now):
             raise EmailFailed(failing_since(conn)[1])
 

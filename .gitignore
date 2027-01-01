@@ -1,4 +1,5 @@
 .env
+.env.agents
 .venv/
 data/
 __pycache__/
