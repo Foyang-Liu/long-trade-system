@@ -68,4 +68,7 @@ agents:
   effort: high                  # how much it thinks: low, medium, high, xhigh or max
   monthly_budget_usd: 10        # claude-opus-5-6 needs about 40
   review_budget_usd: 0.5        # the most one review may cost. claude-opus-5-6 needs about 3
+  find_rules: true              # false: no monthly research rounds
+  round_budget_usd: 2           # the most one research round may cost. claude-opus-5-6 needs about 10
+  research_run_budget_usd: 0.6  # the most one run of a round may cost. claude-opus-5-6 needs about 4
   run_minutes: 15               # a run without a result after this counts as failed

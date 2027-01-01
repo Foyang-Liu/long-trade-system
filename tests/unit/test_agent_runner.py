@@ -17,7 +17,8 @@ from quant_service.advice.run_files import delete_old_run_files, run_files_folde
 from quant_service.config import AgentSettings, Effort
 
 LIMITS = AgentSettings(model="claude-haiku-5-5", effort=Effort.HIGH, monthly_budget_usd=10, review_budget_usd=0.5,
-                       run_minutes=15)
+                       run_minutes=15, round_budget_usd=2,
+                       research_run_budget_usd=0.6)
 HELLO = {"type": "text", "text": "Hello"}
 NOW = datetime(2026, 7, 2, tzinfo=UTC)
 WEB = ({"name": "web_search", "type": "web_search_20260318", "max_uses": 3},
@@ -27,7 +28,7 @@ WEB = ({"name": "web_search", "type": "web_search_20260318", "max_uses": 3},
 class Tools:
     definitions = ({"name": "look", "input_schema": {"type": "object"}},
                    {"name": "finish", "input_schema": {"type": "object"}})
-    final = "finish"
+    final, saving, page_tokens = ("finish",), ("keep",), 5_000
     answer = "Seen"
 
     def __init__(self):
@@ -133,6 +134,14 @@ def test_after_enough_reading_only_the_final_tool_works(go):
     assert go.claude.results[0]["is_error"] and "read enough" in go.claude.results[0]["content"]
 
 
+def test_after_enough_reading_the_result_can_still_be_prepared(go):
+    """The Researcher cannot hand in a rule before its idea is saved."""
+    assert go(says(tool("look"), tool("keep"), read=ENOUGH_READ + 1), says(tool("finish"))) is None
+    assert [name for name, _ in go.tools.used] == ["keep", "finish"]
+    assert [r["is_error"] for r in go.claude.results] == [True, False]
+    assert "still work before that: keep" in go.claude.results[0]["content"]
+
+
 def test_long_answers_of_one_step_count_before_the_next_tool_runs(go):
     """69,100 tokens so far. Five more texts at once would pass 100,000, where Haiku costs five times as much."""
     looks = [tool("look", part=n) for n in range(5)]
@@ -183,7 +192,7 @@ def test_an_answer_with_searches_is_not_asked_for_again(go):
 
 
 def test_the_next_step_can_use_only_what_is_left():
-    limits = WebLimits(list(WEB))
+    limits = WebLimits(list(WEB), 5_000)
     assert limits.left() == {"searches": 3, "pages": 2, "page_tokens": 5_000}
     limits.count(BetaMessage.model_construct(content=[BetaServerToolUseBlock.model_construct(**search("srv_1"))]))
     assert limits.left()["searches"] == 2 and limits.take_away() == []  # Its result is still missing.
@@ -207,15 +216,15 @@ def test_the_cost_check_counts_what_the_next_step_may_search_and_open():
 
 def test_the_month_counts_practice_cases_and_runs_that_were_cut_off(tmp_path):
     month = Month(tmp_path / "data" / "agent-spending.jsonl", replace(LIMITS, monthly_budget_usd=1.2))
-    month.start("practice/1", NOW)
+    month.start("practice/1", NOW, 0.5)
     month.finish("practice/1", NOW, 0.1)
-    month.start("cases/a", NOW)  # Cut off: nobody knows its cost, so the most counts.
+    month.start("cases/a", NOW, 0.5)  # Cut off: nobody knows its cost, so the most counts.
     assert month.spent(NOW) == pytest.approx(0.6)
-    month.start("cases/b", NOW)
+    month.start("cases/b", NOW, 0.5)
     month.finish("cases/b", NOW, 0.2)
     with pytest.raises(AgentError, match=r"used 0\.80 of 1\.20 USD this month, practice included"):
-        month.start("cases/c", NOW)
-    month.start("cases/c", datetime(2026, 8, 1, tzinfo=UTC))
+        month.start("cases/c", NOW, 0.5)
+    month.start("cases/c", datetime(2026, 8, 1, tzinfo=UTC), 0.5)
 
 
 # Problems at Anthropic
@@ -285,6 +294,7 @@ def test_the_cost_of_a_request(model, used, cost):
 
 def test_tokens_are_added_up():
     spending = Spending("claude-haiku-5-5", 1)
+    spending.add_text("x" * 100)  # More than the 6 tokens that it really was.
     spending.add(usage(1, 2, 3, 4, 5))
     spending.add(usage(10, 20, 30, 40, 50))
     assert (spending.input_tokens, spending.cached_tokens, spending.output_tokens,
@@ -305,8 +315,20 @@ def test_rounds_of_searches_do_not_make_a_request_look_longer():
 
 def test_the_first_request_can_use_what_another_run_stored():
     spending = Spending("claude-haiku-5-5", 1)
+    spending.add_text("x" * 20_000)
     spending.add(usage(2, 1_000, 7_000, 100))
     assert spending.context == 8_102
+
+
+def test_searches_in_the_first_answer_do_not_look_like_enough_reading():
+    """Numbers of the second practice round of the Researcher. The next request really had 37,689 tokens, but 68,309
+    were counted. So its idea was refused, and the round ended with nothing."""
+    spending = Spending("claude-haiku-5-5", 2)
+    spending.add_text("x" * 35_000)  # Instructions, tools and briefing. A guess of 14,000 tokens for about 9,000.
+    spending.add(usage(8, 36_615, 31_686, 1_838))
+    assert 37_689 < spending.context < 55_000
+    spending.add(usage(2, 1_072, 36_615, 1_331))
+    assert spending.context == 37_689 + 1_331
 
 
 def test_a_model_without_a_known_price_is_refused():

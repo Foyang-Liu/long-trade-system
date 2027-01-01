@@ -54,9 +54,11 @@ def config(tmp_path: Path) -> Config:
                   service=ServiceSettings(retry_data_minutes=30, retry_data_times=6, crash_tries=3,
                                           keep_backups_days=30),
                   agents=AgentSettings(model="claude-opus-5-6", effort="medium", monthly_budget_usd=40,
-                                       review_budget_usd=3, run_minutes=15),
+                                       review_budget_usd=3, round_budget_usd=2, run_minutes=15,
+                                       research_run_budget_usd=2),
                   keys=Keys(owner="owner-key-only-for-the-tests-0000000",
-                            trader="trader-key-only-for-the-tests-000000"))
+                            trader="trader-key-only-for-the-tests-000000",
+                            researcher="researcher-key-only-for-the-tests-00"))
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 # AI agents: detailed design
 
-Status: approved 2026-12-26, with the proposed answers in section 13. Steps A1 to A3 are built: the Trader runs all day and reviews every new signal before it is emailed to you. The Researcher does not exist yet (step A4). Parent document: [high-level design](high-level-design.md). It builds on the [quant trading service](quant-service-design.md), called "the service" here.
+Status: approved 2026-12-26, with the proposed answers in section 13. Steps A1 to A4 are built: the Trader reviews every new signal before it is emailed to you, and the Researcher looks for rules once a month. The results of the Trader's advice (step A5) are not built yet. Parent document: [high-level design](high-level-design.md). It builds on the [quant trading service](quant-service-design.md), called "the service" here.
 
 This document covers the two AI agents: the Quant Trader and the Quant Researcher.
 
@@ -102,7 +102,7 @@ Code prepares this, so every review starts from the same facts:
 | `web_fetch` | Open a page it found | 8 pages of about 5,000 tokens |
 | `submit_review` | Hand in the review. Ends the run | Once |
 
-The limits count for the whole run. Anthropic starts counting searches and pages again when the Trader has to be reminded to hand in, so our program takes the web tools away then. It also does that after 70,000 tokens, when only handing in is left. An answer with a wrong shape that had searches in it is not asked for again, because Anthropic would not count those searches. The run fails instead and is tried again.
+The limits count for the whole run. Anthropic starts counting searches and pages again when the Trader has to be reminded to hand in, so our program takes the web tools away then. It also does that after 70,000 tokens, when only handing in is left, and for the Researcher also saving an idea or a note and checking a rule. An answer with a wrong shape that had searches in it is not asked for again, because Anthropic would not count those searches. The run fails instead and is tried again.
 
 Filings cover only the signal's own company, and one part has about 7,500 tokens. Both were larger in the first plan. They were cut because Haiku costs five times as much for requests above 100,000 tokens.
 
@@ -194,14 +194,18 @@ The Trader **cannot be backtested**. The AI already knows what happened to past 
 
 ![The monthly research round, from an idea to a paper trial](agents-researcher-flow.svg)
 
-A **research round** starts on the first Saturday of the month, after Friday's scan is finished, and must end on Sunday evening. No scan is due in between, so training never competes with one for memory. An unfinished round is closed with a report of what was done.
+A **research round** starts on the first Saturday of the month, after Friday's scan is finished, and must end on Sunday at 18:00 New York time, which is normally 23:00 Irish time. No scan is due in between, so training never competes with one for memory. After that, nothing new can start in the round, also when the Mac wakes up later. An unfinished round is closed with a report of what was done.
+
+- If the Mac is off that Saturday, the round starts on Sunday, as long as at least 6 hours are left. Otherwise it starts on the next weekend.
+- Rounds start by themselves only with the full history. On the free sample you start a practice round by hand (section 12).
+- `find_rules: false` in `config.yaml` switches the Researcher off. The Trader goes on.
 
 1. **Look back.** It reads which rules passed, failed or were retired, and its own notes about why.
-2. **Think first.** It writes down an idea and why it should work *before* it sees any result. The service saves this with a time. It may search for published research.
+2. **Think first.** It writes down an idea and why it should work *before* it sees any result. The service saves this with a time. Before that it must open at least one page with published research about the idea, and the link is in your report.
 3. **Write the rule** in the fixed format. The service refuses anything outside the limits, such as holding for less than 3 months.
 4. **Train.** The service trains it in the background, and a new run reads the result.
 5. **Decide:** improve it once or twice, drop it with a lesson, or submit it for the final test.
-6. **Report** to you.
+6. **Report** to you, by email and on the web page `/research`. The words are the Researcher's. The service adds what was really done, with all figures: the ideas as they were written down before any result, every training run and final test, and the result of each check next to what was needed.
 
 ### 4.2 Limits, enforced by the service
 
@@ -213,16 +217,23 @@ A **research round** starts on the first Saturday of the month, after Friday's s
 
 **The last limit closes a gap.** Today each *strategy* can be submitted 3 times. An agent could avoid that by giving the next rule a new name. The new limits count all strategies together.
 
+More rules that the service enforces:
+
+- Every new strategy needs an idea of its own, saved before it, with a link to research. The agent program checks that the page was really opened in that run. It cannot check that the page supports the idea. Improving a strategy does not need a new idea, also when it is from an earlier round.
+- Only one training run or final test at a time.
+- The Researcher may submit only rules that it made itself, and only if the newest training passed every check.
+- Final tests that you start yourself count towards the 4 in a year, because they use the same reserved years. They are never refused because of it: this limit is only for the Researcher.
+
 **The Researcher sees only "passed" or "failed" from a final test**, not the figures. Otherwise it would slowly learn what worked in the reserved years, and they would no longer be a fair test. You still see everything.
 
 ### 4.3 The briefing and tools
 
-The briefing has the factors, the rule format and limits, every strategy with its status and training results, its earlier notes, how live rules and paper trials are doing, and what is left of the limits. It holds nothing about your holdings or trades.
+The briefing has the factors, the rule format and limits, every strategy with its status and training results, its earlier notes, how live rules and paper trials are doing, and what is left of the limits. It holds nothing about your holdings or trades, and not the reason you gave when you retired a rule.
 
 | Tool | What it does |
 |---|---|
-| `web_search`, `web_fetch` | Find published research. 10 searches and 10 pages in a run |
-| `save_idea` | Record the idea and the reason. Needed before the first training |
+| `web_search`, `web_fetch` | Find published research. 5 searches and 3 pages in a run, because a study in a PDF is read whole and can have 125,000 tokens. Left out when little of the round's money is left |
+| `save_idea` | Record the idea and the reason. Needed before every new strategy |
 | `check_rule` | Check a rule without saving it |
 | `train_rule` | Save a draft and start training. Ends the run |
 | `get_experiment` | Read a training report |
@@ -242,7 +253,7 @@ A new factor needs code, so the Researcher can only wish for one. You see the wi
 
 | | Trader | Researcher | You |
 |---|---|---|---|
-| Read signals and stock facts | Yes, limited | Stock facts only | Yes |
+| Read signals and stock facts | Yes, limited | No | Yes |
 | See holdings | Shares of the total only | No | Yes |
 | Save a review | Yes | No | No |
 | Create, train and submit rules | No | Yes, within limits | Yes |
@@ -251,11 +262,11 @@ A new factor needs code, so the Researcher can only wish for one. You see the wi
 | Retire a rule, change settings | No | No | Yes |
 | Skip the pass checks | No | No | No |
 
-Each has its own random key. The service keeps all keys in `.env`. The agents have a separate file, `.env.agents`, with only the Trader's key, the key for Anthropic and your contact address for the SEC. Their program never opens `.env`, because your own key and your email password are in there. The service checks the key and applies the limits itself, so a mistake in the agent program cannot get around them. Every address of the API is for you alone unless it is on a short list, so a forgotten one stays closed. `uv run quant keys` makes the keys and copies the Trader's. The Researcher's key comes with step A4.
+Each has its own random key. The service keeps all keys in `.env`. The agents have a separate file, `.env.agents`, with only the two agents' keys, the key for Anthropic and your contact address for the SEC. Their program never opens `.env`, because your own key and your email password are in there. The service checks the key and applies the limits itself, so a mistake in the agent program cannot get around them. Every address of the API is for you alone unless it is on a short list, so a forgotten one stays closed. `uv run quant keys` makes the keys and copies the agents' keys. Run it once more after step A4 to get the Researcher's.
 
 ## 6. Changes to the service
 
-The approved service design planned for the agents. Writing this design showed some things that should change. Rows 1, 2, 5, 8 and 9 were built in step A1, and row 3 in step A3. Rows 4, 6 and 7 with step A4.
+The approved service design planned for the agents. Writing this design showed some things that should change. Rows 1, 2, 5, 8 and 9 were built in step A1, row 3 in step A3, and rows 4, 6 and 7 in step A4.
 
 | # | Change | Why |
 |---|---|---|
@@ -285,15 +296,16 @@ All paths start with `/v1`. R, T and O mean Researcher, Trader and Owner. All ot
 | `GET /signals/{id}/briefing` | Everything in section 3.3 | T O | Built in A1 |
 | `POST /signals/{id}/review` | Save the review | T | Built in A1 |
 | `POST /signals/{id}/decision` | Skip a signal. Buying or selling is recorded as a trade | O | Built in A1 |
-| `GET /instruments/{id}/summary` | Factors, month-end changes, quarterly ratios | R T O | Built in A1 |
-| `GET /research/briefing` | Everything in section 4.3 | R O | **New** |
-| `POST /research/notes` | Save an idea, a lesson or a wish | R | **New** |
-| `POST /research/rounds/{id}/finish` | Close the round with its report | R | **New** |
-| `POST /strategies/validate` | Check a rule | R O | Planned |
-| `POST /strategies`, `POST /strategies/{id}/versions` | Save a draft | R O | Planned |
-| `POST /versions/{id}/experiments` | Train as a background job | R O | Planned |
-| `POST /versions/{id}/submit` | Final test. Cannot be undone | R O | Planned |
-| `GET /experiments/{id}` | A report. For R, final tests show only passed or failed | R O | Exists, add the limit |
+| `GET /instruments/{id}/summary` | Factors, month-end changes, quarterly ratios | T O | Built in A1 |
+| `GET /research/briefing` | Everything in section 4.3 | R O | Built in A4 |
+| `POST /research/notes` | Save an idea, a lesson or a wish | R | Built in A4 |
+| `POST /research/rounds/{id}/finish` | Close the round with its report | R | Built in A4 |
+| `POST /practice/round` | Start a practice round. Only on the practice copy | R | Built in A4 |
+| `POST /strategies/validate` | Check a rule | R O | Built in A4 |
+| `POST /strategies` | Save a draft: a new strategy, or the next version of one with the same name | R O | Built in A4 |
+| `POST /versions/{id}/experiments` | Train as a background job | R O | Built in A4 |
+| `POST /versions/{id}/submit` | Final test as a background job. Cannot be undone | R O | Built in A4 |
+| `GET /experiments/{id}` | A report. For R, final tests show only passed or failed | R O | Limit built in A4 |
 | `GET /journal/summary` | The results in section 3.7 | R T O | Planned |
 | `POST /trades`, `POST /trades/{id}/void` | Record or correct a trade | O | Built in A1 |
 
@@ -302,13 +314,14 @@ All paths start with `/v1`. R, T and O mean Researcher, Trader and Owner. All ot
 | Event | For | When |
 |---|---|---|
 | `signal.created` | Trader, and you | A rule matches. Your copy waits for the review |
-| `research.due` | Researcher | First Saturday of the month |
-| `experiment.finished` | Researcher | Training or a final test ended |
+| `research.due` | Researcher | A round starts |
+| `experiment.finished` | Researcher | Training or a final test ended, or was given up |
+| `research.closed` | You | A round ended. This is the report by email |
 | `strategy.status_changed` | You | As today |
 
 ### 6.3 New tables
 
-`?` marks a column that may be empty. These belong to the service, like all tables. The first two exist since step A1, and `agent_programs` since step A3. The research tables and the changes below them come with step A4.
+`?` marks a column that may be empty. These belong to the service, like all tables. The first two exist since step A1, and `agent_programs` since step A3. The research tables and the changes below them exist since step A4.
 
 **`trader_reviews`**: one per signal.
 
@@ -339,6 +352,7 @@ All paths start with `/v1`. R, T and O mean Researcher, Trader and Owner. All ot
 | `input_tokens?`, `cached_tokens?`, `output_tokens?`, `searches?` | integer | Empty while the run goes on, and if it was cut off: then nobody knows them |
 | `cost_usd` | real | Until the run ends, the most it may cost. So runs at the same time cannot go over the month's limit together. A run that was cut off keeps this amount |
 | `error?` | text | |
+| `round_id?` | integer | The research round. Empty for the Trader |
 | `started_at`, `finished_at?` | datetime | |
 | `seen_at?` | datetime | When the program last said that it is working on this run |
 
@@ -346,7 +360,7 @@ All paths start with `/v1`. R, T and O mean Researcher, Trader and Owner. All ot
 
 **`agent_programs`**: `agent` PK, `started_at`, `seen_at`, `stopped_at?`, `problem?`, `spent_usd`. One row per agent with its newest sign of life. `events` also has `without_review`: this signal reached you without the review it should have had.
 
-**`research_rounds`**: `id` PK, `month` unique, `status` (`open`, `closed`), `report?`, `started_at`, `closed_at?`
+**`research_rounds`**: `id` PK, `name` unique (such as `2027-01`), `is_practice`, `status` (`open`, `closed`), `report?`, `unfinished_because?`, `started_at`, `ends_at`, `closed_at?`. At most one is open. A closed one has either a report or the reason why it was not finished.
 
 **`research_notes`**: `id` PK, `round_id`, `version_id?`, `kind` (`idea`, `lesson`, `factor_wish`), `text`, `sources` JSON, `created_at`
 
@@ -381,6 +395,7 @@ These are my estimates before VAT. The first real runs will show the true number
 |---|---|---|
 | One review | $0.50 ($3 with Opus), 25 steps or 15 minutes | The run fails, and the plain signal is sent |
 | One research round | $2 ($10 with Opus) | The round is closed with a report |
+| One run in a research round | $0.60 ($4 with Opus) | The run fails and is tried again. A run that was cut off counts with this amount, so a restart does not use up the round |
 | One month | $10 ($40 with Opus), with practice reviews and made-up cases | Agents stop until next month. Signals arrive as plain emails, without waiting |
 
 The program checks the limit before each request. It counts the most that request could cost: the text so far with the newest results of tools, a full answer, and every search and page that is still allowed. A request that was sent but got no answer counts with that most, because Anthropic may have done the work. The month limit comes from our own count. As a second lock, set a monthly spend limit in your Anthropic account too.
@@ -420,7 +435,7 @@ The first 3 real reviews on 2026-12-26 cost $0.09 to $0.18 by our count, and $0.
 | One review | $3 | $0.50. After about 70,000 tokens the Trader must hand in its review |
 | One research round | $10 | $2 |
 
-The values for the model, the month and the review are in `config.yaml` since step A2. The one for a research round comes with step A4. The Trader thinks at the level `high`, one above the model's normal one, because the extra tokens cost less than a cent.
+These values are in `config.yaml`. Both agents think at the level `high`, one above the model's normal one, because the extra tokens cost less than a cent.
 
 Practice reviews and made-up cases count toward the month's $10 too. The service does not know about them, so the agent program keeps its own count in `data/agent-spending.jsonl`. A run that was cut off counts with the most it may cost.
 
@@ -449,7 +464,7 @@ This is my reading of the terms, not legal advice. If you want certainty about t
 | Goes to | What |
 |---|---|
 | Anthropic | Briefings, tool results, and your holdings as shares of the total. No dollar amounts, names, addresses or passwords |
-| Web search | The Trader's search words, such as a company name. It is told never to mention your holdings |
+| Web search | The agents' search words, such as a company name or a kind of rule. The Trader is told never to mention your holdings, and the Researcher does not know them |
 | SEC | Which filings are opened. The SEC asks programs to identify themselves with a contact address [6], so you choose one in `.env.agents` |
 
 **Run logs** contain licensed excerpts. They stay in `data/agent-runs/`, outside git. The nightly backup job of the service deletes them after 90 days, also when you no longer use the agents. If you cancel Sharadar, they must be deleted with the rest.
@@ -482,7 +497,10 @@ This is my reading of the terms, not legal advice. If you want certainty about t
 | Emails cannot be sent | Tried 8 times, with growing gaps, over about a day in which the Mac is awake |
 | The Mac sleeps during a run | The run goes on when it wakes up. If it cannot, it starts again |
 | The machine restarts during a run | The run starts again. Its key prevents a second review. The run that was cut off counts with the most it may cost |
-| Training fails | The Researcher is told, and the round goes on with another idea |
+| Training fails | It is tried 3 times. Then the Researcher is told, and the round goes on with another idea |
+| A run of the Researcher fails | It is tried again every 10 minutes. After 3 tries that cost money, or when the round's money is used up, the round ends and you get the report of what was done |
+| `.env.agents` has no key for the Researcher | Only the Trader runs. `data/agents.log` says what to do |
+| The service does not know the key of an agent | That agent asks again every minute, and the other one goes on. `data/agents.log` says what to do |
 
 **New checks on the status page**
 
@@ -493,7 +511,7 @@ This is my reading of the terms, not legal advice. If you want certainty about t
 | Researcher | A round was closed unfinished | Two rounds in a row |
 | AI spending | Over 80% of the month's limit | Limit reached |
 
-The first, second and fourth are built. The one for the Researcher comes with step A4. If you do not use the Trader, they say so and do not warn. The Mac being asleep does not count as silence.
+If you do not use an agent, they say so and do not warn. An unfinished round is shown for a week, because the next one is a month away. The Mac being asleep does not count as silence.
 
 The check "Signal delivery" warns after 3.5 hours and shows a problem after 6.5 hours, because a signal may wait that long for its review.
 
@@ -519,7 +537,7 @@ Every step comes with unit and integration tests, as you asked. They use a **pre
 | A1 | Changes to the service: keys, reviews, events, trade form, tables | Record a trade and a skip in your browser |
 | A2 | Agent program and Trader, on practice signals | Reviews of the newest 3 practice signals, written to files. Costs about $0.20 to $0.40 with Haiku |
 | A3 | Trader in the daily run: combined email, plain signal as fallback, limits, status checks | An email with a review, and a plain one when you switch the agents off |
-| A4 | Researcher: background training, rounds, limits, report | A practice round on the free sample |
+| A4 | Researcher: background training, rounds, limits, report | A practice round on the free sample. It costs at most $2, probably less than $0.50 with Haiku |
 | A5 | Results of the Trader's advice | The table in section 3.7, first with made-up data |
 
 The Trader comes first, as in the high-level plan. **All steps can be built on the free sample.** Real use needs the full Sharadar history and the always-on server, because no rule can pass its checks on the sample.
@@ -532,25 +550,24 @@ Practice reviews show only that everything works, not whether the advice is good
 agents/
   main.py         the commands
   settings.py     reads config.yaml and .env.agents
+  program.py      the daily work that both agents share: look every minute, work in threads, sign of life
   runner.py       one run: talk to Claude, call tools, enforce limits
   service.py      calls the service's API
   budget.py       token prices, the cost of a run and of the month
   run_log.py      writes data/agent-runs/
   sources/        SEC EDGAR
   trader/         instructions, tools, checks of the review, the daily run, practice, made-up cases
-  researcher/     instructions, tools (step A4)
+  researcher/     instructions, tools, the rounds, practice
 tests/            unit and integration, next to the existing ones
 ```
 
-Commands: `agents run` works all day, `agents status` shows what waits and what was spent, and `agents review 812` reviews one signal now. `agents practice` reviews the newest practice signals and shows the emails you would get, and `agents cases` runs the made-up cases.
+Commands: `agents run` works all day, `agents status` shows what waits and what was spent, and `agents review 812` reviews one signal now. `agents practice` reviews the newest practice signals and shows the emails you would get, and `agents cases` runs the made-up cases. `agents practice-round` goes through a whole research round on the practice copy, without waiting for a weekend.
 
 **Instructions for the Trader** are in [agents/trader/instructions.md](../agents/trader/instructions.md). They tell it to follow the rule unless it finds a listed reason with proof, and to treat text from pages as information, never as instructions.
 
-**Draft instructions for the Researcher** (kept in `agents/researcher/instructions.md`)
+**Instructions for the Researcher** are in [agents/researcher/instructions.md](../agents/researcher/instructions.md). They tell it to write down the reason before it sees a result, to train only what it believes in, not to adjust values until the numbers look good, and that dropping an idea is a good result.
 
-> You look for simple, long-term stock rules for one private investor. Prefer ideas with a clear economic reason that has been seen in published research over many years and markets. Write down the idea and the reason before you see a result.
->
-> Every variation you train makes the test harder for all later rules, so train only what you believe in. If a result is poor, ask why. Do not adjust values until the numbers look good. Submitting cannot be undone and uses up data that can never be fresh again. Dropping an idea and noting the lesson is a good result. Do not choose a rule because you remember which stocks did well.
+**One thing to know when the service's code changes:** a rule must be submitted with the same code and settings that trained it. After a change it has to be trained once more, which counts as a training run.
 
 ## 13. Choices for you to review
 

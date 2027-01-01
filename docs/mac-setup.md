@@ -11,6 +11,7 @@ You do not have to leave the Mac on at night.
 - While a job runs, the Mac does not fall asleep by itself. If you close the lid during a job, the job goes on, or starts again, when you open it.
 - After several days off, the service catches up on every missed day. Only the newest day sends signals, so a buy signal from a day in between is not sent.
 - The weekly summary is due on Sunday at 13:00 Irish time. If the Mac is asleep then, it comes when you next open it. After several weeks, only the newest one comes.
+- With the paid data, the AI Researcher works on the first weekend of the month. Leave the Mac open for a few hours on that Saturday or Sunday. If you do not, it works on the next weekend, or stops on Sunday evening and tells you what it did.
 - The Mac needs you to be logged in. A locked screen is fine.
 
 For a few weeks each year, when only one of the two countries has changed its clocks, both times are an hour earlier.
@@ -45,12 +46,12 @@ In Terminal, in the project folder:
 
 ```sh
 uv sync
-uv run quant keys        # once: makes the key you log in with
+uv run quant keys        # makes the keys. Run it again after an update: it only adds what is missing
 deploy/mac.sh check      # memory, disk, and whether the service runs
 deploy/mac.sh start      # runs it in the background from now on, and the AI agents too if they have a key
 ```
 
-macOS may tell you that background items were added. Those are this service and the AI agents. To set up the agents, see [Try the AI Trader](../README.md#try-the-ai-trader).
+macOS may tell you that background items were added. Those are this service and the AI agents. To set up the agents, see [Try the AI Trader](../README.md#try-the-ai-trader) and [Researcher](../README.md#try-the-ai-researcher).
 
 Open http://localhost:8321/status and log in with the value of `OWNER_KEY` in `.env`. If you use `quant run` or `quant serve` in a Terminal window, stop that first.
 
@@ -59,7 +60,7 @@ Open http://localhost:8321/status and log in with the value of `OWNER_KEY` in `.
 | Stop it | `deploy/mac.sh stop` |
 | Use new code or settings | `deploy/mac.sh start` again |
 | See what it did | Open `data/service.log`, and `data/agents.log` for the AI agents |
-| Switch only the AI agents off | Set `review_signals: false` in `config.yaml`, then `deploy/mac.sh start` |
+| Switch only the AI agents off | Set `review_signals: false` (the Trader) and `find_rules: false` (the Researcher) in `config.yaml`, then `deploy/mac.sh start` |
 
 While you develop, the service uses the free sample. It does the nightly run and emails you the weekly summary, but it sends no signals. To test the emails now, run `uv run quant test-email`.
 

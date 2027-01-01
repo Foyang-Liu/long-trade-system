@@ -28,7 +28,7 @@ def status_page(checks: list[Check], facts: dict, runs: list, issues: list, now:
             f"<p>Checked at {escape(now)} UTC. This page refreshes every minute.</p></div>"
             f'<div class="card"><h2>Checks</h2><table>{check_rows}</table></div>'
             + _alerts(alerts)
-            + '<p><a href="/signals">Signals</a> &nbsp; <a href="/portfolio">Your portfolio</a> &nbsp; <a href="/strategies">Strategies</a></p>'
+            + '<p><a href="/signals">Signals</a> &nbsp; <a href="/portfolio">Your portfolio</a> &nbsp; <a href="/strategies">Strategies</a> &nbsp; <a href="/research">Research rounds</a></p>'
             f'<div class="card"><h2>Look up a stock</h2>{_search()}</div>'
             f'<div class="card"><h2>What is stored</h2>{table([], [[k, v] for k, v in facts.items()], 1)}</div>')
     if issue_rows:

@@ -1,6 +1,6 @@
 # Quant trading service: detailed design
 
-Status: approved 2026-12-25. Steps 1 to 4 are built, and the changes for the AI agents from step A1 of the [agent design](agents-design.md). Parent document: [high-level design](high-level-design.md).
+Status: approved 2026-12-25. Steps 1 to 4 are built, and the changes for the AI agents, steps A1 to A4 of the [agent design](agents-design.md). Parent document: [high-level design](high-level-design.md).
 
 This document covers the quant trading service only. The two AI agents have [their own design](agents-design.md), which wins where the two differ; here they appear only as callers of this service. **Scope: US stocks only.** Hong Kong is postponed. Tables keep a `market` column so it can be added later without a redesign, but nothing else is built for it now.
 
@@ -53,7 +53,7 @@ An HTTP API that listens only on the local machine (`127.0.0.1`). Each caller ha
 - The daily job runs at 23:45 New York time on trading days, after the provider's final delivery at 23:30. That is normally 04:45 in Dublin, so signals are ready before the US market opens again. Holidays come from the exchange calendar.
 - Every job has a unique key such as `daily:US:2027-01-15`, so running it twice has no effect.
 - If the machine was off, missed days are processed in order when it wakes. Only the newest day sends signals, so you never get an out-of-date alert.
-- One worker runs jobs one at a time. Research still runs from the command line. It joins the queue when the Researcher needs it.
+- One worker runs jobs one at a time. Training and final tests of the Researcher are jobs in this queue. Yours from the command line run at once.
 - `quant run` is the whole service: one thread for jobs and emails, one for the checks, and the web pages. `quant daily` runs the day's job by hand. A lock keeps two of them from running at once.
 - An unexpected error in the service itself ends the program, and the operating system starts it again.
 
@@ -287,7 +287,7 @@ The monitor tells you whether the service is healthy. It uses no AI, so it still
 | Disk space | Over 80% full | Over 90% full |
 | Backup | Older than 2 days | Older than 4 days |
 | Data subscription | Not used yet | The provider refuses the key |
-| Agent program, Trader, AI spending | See section 10 of the [agent design](agents-design.md) | |
+| Agent program, Trader, Researcher, AI spending | See section 10 of the [agent design](agents-design.md) | |
 
 While late data is still being tried again, market data shows a warning, not a problem. Once a day was given up, the problem stays until a later day works, so a long outage does not send "fixed" emails in between.
 
@@ -431,7 +431,8 @@ One SQLite file. **PK** marks the primary key, and `?` marks a column that may b
 | Column | Type | Notes |
 |---|---|---|
 | `id` | integer, PK | |
-| `version_id` | integer | `job_id` is added when research runs as jobs, with the agents |
+| `version_id` | integer | |
+| `job_id?` | integer | The background job that ran it. Empty if it ran from the command line |
 | `kind` | text | `train` or `final`. Only one successful `final` per version |
 | `data_cutoff` | date | Last date of data used |
 | `is_practice` | boolean | True on the free sample |
@@ -553,7 +554,7 @@ There is no table for settings. The loss limit, fees and pass marks are in `conf
 
 ## 5. API endpoints
 
-Built today: everything that reads, except `/settings` and `/journal/summary`, and recording trades and decisions. The endpoints for the agents, and who may call what, are in section 6.1 of the [agent design](agents-design.md), which replaces the last column of these tables: today, everything not listed there is for you alone. The other changes (POST, PUT, DELETE) are on the command line, see the README. Web pages: `/login`, `/status`, `/signals`, `/portfolio`, `/strategies` and `/stock`.
+Built today: everything that reads, except `/settings` and `/journal/summary`, and recording trades and decisions. The endpoints for the agents, and who may call what, are in section 6.1 of the [agent design](agents-design.md), which replaces the last column of these tables: today, everything not listed there is for you alone. There is no `/strategies/{id}/versions`: `POST /strategies` makes the next version if the name exists. The other changes (POST, PUT, DELETE) are on the command line, see the README. Web pages: `/login`, `/status`, `/signals`, `/portfolio`, `/strategies`, `/research` and `/stock`.
 
 All API paths start with `/v1`, which the tables leave out. Web pages such as `/status` do not have it. R, T and O show who may call: Researcher, Trader, Owner.
 
@@ -685,7 +686,7 @@ long-trade-system/
   docs/
   quant_service/
     api/            routes, keys and roles
-    advice/         the agents' reviews, runs and briefings
+    advice/         the agents' reviews, research rounds, runs and briefings
     jobs/           the daily service: schedule, worker, practice
     ingestion/      provider adapters, quality checks
     data_view/      point-in-time reads

@@ -13,7 +13,7 @@ PROJECT = Path(__file__).parents[2]
 @pytest.fixture
 def folder(tmp_path, monkeypatch) -> Path:
     for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "EMAIL_FROM",
-                 "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL", "OWNER_KEY", "TRADER_KEY"):
+                 "WATCHER_ALIVE_URL", "WATCHER_DAILY_URL", "OWNER_KEY", "TRADER_KEY", "RESEARCHER_KEY"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "config.yaml").write_text((PROJECT / "config.yaml").read_text())
     return tmp_path
@@ -71,7 +71,7 @@ def test_incomplete_settings_are_explained(folder, text, message):
 def test_new_keys_are_random_and_keep_the_rest_of_the_file(folder):
     path = folder / ".env"
     path.write_text(EMAIL + "OWNER_KEY=\n# a note\n")
-    assert create_keys(folder) == ["OWNER_KEY", "TRADER_KEY"]
+    assert create_keys(folder) == ["OWNER_KEY", "TRADER_KEY", "RESEARCHER_KEY"]
     config, text = load_config(folder), path.read_text()
     assert len(config.keys.owner) >= 40 and config.keys.owner != config.keys.trader
     assert text.startswith(EMAIL + "# a note\n") and text.count("OWNER_KEY=") == 1

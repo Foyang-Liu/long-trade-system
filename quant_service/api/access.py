@@ -19,11 +19,20 @@ TRADER_MAY = {("GET", "/v1/events"), ("POST", "/v1/events/{event_id}/confirm"), 
               ("POST", "/v1/agent-runs/{run_id}/finish"), ("GET", "/v1/signals/{signal_id}/briefing"),
               ("POST", "/v1/signals/{signal_id}/review"), ("POST", "/v1/agent-program"), ("POST", "/v1/practice/email"),
               ("GET", "/v1/instruments/{instrument_id}/summary")}
-# These would be meaningless or misleading from you: they are the Trader's own work.
+RESEARCHER_MAY = {("GET", "/v1/events"), ("POST", "/v1/events/{event_id}/confirm"), ("POST", "/v1/agent-runs"),
+                  ("POST", "/v1/agent-runs/{run_id}/finish"), ("POST", "/v1/agent-program"),
+                  ("GET", "/v1/research/briefing"), ("POST", "/v1/research/notes"),
+                  ("POST", "/v1/research/rounds/{round_id}/finish"), ("POST", "/v1/strategies/validate"),
+                  ("POST", "/v1/strategies"), ("POST", "/v1/versions/{version_id}/experiments"),
+                  ("POST", "/v1/versions/{version_id}/submit"), ("GET", "/v1/experiments/{experiment_id}"),
+                  ("POST", "/v1/practice/round")}
+MAY = {Role.TRADER: TRADER_MAY, Role.RESEARCHER: RESEARCHER_MAY}
+# These would be meaningless or misleading from you: they are the agents' own work.
 NOT_FOR_OWNER = {("POST", "/v1/events/{event_id}/confirm"), ("POST", "/v1/agent-runs"),
                  ("POST", "/v1/agent-runs/{run_id}/finish"),
                  ("POST", "/v1/signals/{signal_id}/review"), ("POST", "/v1/agent-program"),
-                 ("POST", "/v1/practice/email")}
+                 ("POST", "/v1/practice/email"), ("POST", "/v1/research/notes"),
+                 ("POST", "/v1/research/rounds/{round_id}/finish"), ("POST", "/v1/practice/round")}
 
 
 class LoginNeeded(Exception):
@@ -41,7 +50,7 @@ def check_access(keys: Keys, request: Request) -> None:
             raise LoginNeeded
         raise HTTPException(401, "Send your key as: Authorization: Bearer KEY" if keys.owner
                             else "No keys are set up yet. Run: quant keys")
-    if (role == Role.OWNER and endpoint in NOT_FOR_OWNER) or (role == Role.TRADER and endpoint not in TRADER_MAY):
+    if endpoint in NOT_FOR_OWNER if role == Role.OWNER else endpoint not in MAY[role]:
         raise HTTPException(403, f"The {role} may not do this")
     request.state.role = role
 
@@ -49,7 +58,7 @@ def check_access(keys: Keys, request: Request) -> None:
 def _role(keys: Keys, request: Request) -> Role | None:
     scheme, _, sent = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() == "bearer":
-        known = ((Role.OWNER, keys.owner), (Role.TRADER, keys.trader))
+        known = ((Role.OWNER, keys.owner), (Role.TRADER, keys.trader), (Role.RESEARCHER, keys.researcher))
         return next((role for role, key in known if key and same(sent, key)), None)
     cookie = request.cookies.get(COOKIE)
     if not (keys.owner and cookie and same(cookie, login_cookie(keys.owner))):

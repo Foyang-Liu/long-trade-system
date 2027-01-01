@@ -21,6 +21,12 @@ from quant_service.monitor.service_runs import first_service_start
 from quant_service.monitor.watcher import ping
 from quant_service.monitor.weekly import weekly_summary
 from quant_service.notifier.mailer import EmailFailed, Mailer, failing_since, send_email
+from quant_service.registry import store
+from quant_service.registry.experiments import submit_version, train_version
+from quant_service.registry.store import ExperimentStatus, NotAllowed
+from quant_service.research.periods import NotEnoughData
+from quant_service.roles import Role
+from quant_service.rules.spec import Rule
 from quant_service.scanner.scan import missed_days, scan
 
 AFTER_DELIVERY = timedelta(minutes=15)  # The provider delivers at 23:30, the daily job starts at 23:45.
@@ -79,6 +85,8 @@ def run_next(conn: sqlite3.Connection, config: Config, tools: Tools, now: dateti
         _failed(conn, job, error, now, timedelta(minutes=settings.retry_data_minutes), settings.retry_data_times + 1)
     except EmailFailed as error:
         _failed(conn, job, error, now, EMAIL_GAP, settings.crash_tries)
+    except (NotAllowed, NotEnoughData) as error:
+        _failed(conn, job, error, now, CRASH_GAP, tries=1)  # Another try would give the same answer.
     except Exception as error:  # Not raised again: the next job and the alert about this one must still go out.
         log.error("Job %s crashed: %s", job["key"], trace(error))
         _failed(conn, job, error, now, CRASH_GAP, settings.crash_tries, crashed=True)
@@ -111,10 +119,25 @@ def _run(conn: sqlite3.Connection, config: Config, tools: Tools, job: sqlite3.Ro
         back_up(config.database, date.fromisoformat(payload["day"]), config.service.keep_backups_days)
         if watcher and not missed_days(conn, due_day(now)):
             ping(watcher.daily_url)  # So that weekends and holidays give a sign too.
+    elif kind in queue.RESEARCH:
+        _research(conn, config, job["id"], kind, payload, now)
     elif tools.mailer:
         subject, text = weekly_summary(conn, datetime.fromisoformat(payload.get("until", now.isoformat())))
         if not send_email(conn, tools.mailer, subject, text, now):
             raise EmailFailed(failing_since(conn)[1])
+
+
+def _research(conn: sqlite3.Connection, config: Config, job_id: int, kind: str, payload: dict, now: datetime) -> None:
+    """The program may have been stopped between the result and the end of the job. Then nothing is left to do."""
+    if conn.execute("SELECT 1 FROM experiments WHERE job_id = ? AND status = ?",
+                    (job_id, ExperimentStatus.DONE)).fetchone():
+        return
+    version = store.get_version(conn, payload["version_id"])
+    if kind == JobKind.TRAIN:
+        train_version(conn, config, Rule.model_validate_json(version["rule"]), now, job_id)
+    else:
+        by = Role.RESEARCHER if payload["round_id"] else Role.OWNER
+        submit_version(conn, config, version["strategy_id"], now, version["version"], by, job_id)
 
 
 def run_day(conn: sqlite3.Connection, config: Config, provider: Sharadar, day: date, now: datetime) -> int:

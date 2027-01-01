@@ -10,7 +10,7 @@ from quant_service.html import page, table
 from quant_service.registry.checks import FALL, RESERVED, TRADES, CheckResult
 from quant_service.registry.lifecycle import BEHIND, DATA, IN_RANGE, MONTHS, POSITIONS
 from quant_service.registry.lifecycle import FALL as LIVE_FALL
-from quant_service.registry.store import Status
+from quant_service.registry.store import ExperimentStatus, Status
 from quant_service.research.metrics import shown_returns
 from quant_service.research.report import params, percent, points
 from quant_service.research.trainer import Training
@@ -18,18 +18,26 @@ from quant_service.scanner.model import Performance
 
 STATUS = {Status.DRAFT: "Draft", Status.TESTING: "Final test", Status.FAILED: "Failed", Status.PAPER: "Paper trial",
           Status.LIVE: "Live", Status.RETIRED: "Retired"}
+EXPERIMENT = {ExperimentStatus.DONE: "Done", ExperimentStatus.RUNNING: "Running", ExperimentStatus.FAILED: "Stopped"}
+
+
+def check_value(name: str, value: float | None) -> str:
+    if value is None:
+        return "-"
+    return f"{value:.0f}" if name == TRADES else f"{value:.2f} times" if name == FALL else f"{value:.1%}"
+
+
+def check_needed(check: CheckResult) -> str:
+    words = "At most" if check.name == FALL else "Above" if check.pass_mark == 0 else "At least"
+    return f"{words} {check_value(check.name, check.pass_mark)}"
 
 
 def checks_card(checks: list[CheckResult], unseen: str, reserved: str = "") -> str:
     """`unseen` and `reserved` are the periods that the checks looked at."""
-    def show(name: str, value: float | None) -> str:
-        if value is None:
-            return "-"
-        return f"{value:.0f}" if name == TRADES else f"{value:.2f} times" if name == FALL else f"{value:.1%}"
     def rows(group: list[CheckResult]) -> str:
         return table(["Check", "Result", "Needed", ""], [
-            [escape(c.name), show(c.name, c.value), ("At most " if c.name == FALL else "Above " if c.pass_mark == 0 else "At least ")
-             + show(c.name, c.pass_mark), f'<b class="{"ok" if c.passed else "problem"}">{"Pass" if c.passed else "Fail"}</b>']
+            [escape(c.name), check_value(c.name, c.value), check_needed(c),
+             f'<b class="{"ok" if c.passed else "problem"}">{"Pass" if c.passed else "Fail"}</b>']
             for c in group])
 
     final = [c for c in checks if c.name == RESERVED]
@@ -68,7 +76,7 @@ def period(summary: dict) -> str:
 
 def _periods(experiments: list[sqlite3.Row]) -> tuple[str, str]:
     """What the newest training and the newest final test looked at. Runs are listed from new to old."""
-    newest = {kind: next((period(json.loads(e["summary"])) for e in experiments if e["kind"] == kind and e["status"] == "done"), "")
+    newest = {kind: next((period(json.loads(e["summary"])) for e in experiments if e["kind"] == kind and e["status"] == ExperimentStatus.DONE), "")
               for kind in ("train", "final")}
     return newest["train"], newest["final"]
 
@@ -108,8 +116,8 @@ def strategy_page(strategy: sqlite3.Row, versions: list[dict], models: Mapping[i
     for version in versions:
         chosen = params(json.loads(version["chosen_params"])) if version["chosen_params"] else "not trained yet"
         runs = [[escape(utc_minute(e["started_at"])), "Training" if e["kind"] == "train" else "Final test",
-                 {"done": "Done", "running": "Running", "failed": "Stopped"}[e["status"]] + (", practice" if e["is_practice"] else ""),
-                 f'<a href="/reports/{e["id"]}">Open report</a>' if e["status"] == "done" else escape(e["error"] or "")]
+                 EXPERIMENT[e["status"]] + (", practice" if e["is_practice"] else ""),
+                 f'<a href="/reports/{e["id"]}">Open report</a>' if e["status"] == ExperimentStatus.DONE else escape(e["error"] or "")]
                 for e in version["experiments"]]
         history = [[escape(utc_minute(h["changed_at"])), STATUS[h["to_status"]], escape(h["reason"])]
                    for h in version["history"]]

@@ -15,7 +15,7 @@ from quant_service.config import AgentSettings
 
 MOST_STEPS = 25          # Requests to Claude.
 MOST_OUTPUT = 16_000     # Tokens in one answer, with its thinking.
-# Tokens. From here on, only the final tool works: Haiku costs five times as much above 100,000.
+# Tokens. From here on, only the tools that save or hand in something work: Haiku costs five times as much above 100,000.
 ENOUGH_READ = 70_000
 LONGEST_REQUEST = 240    # Seconds
 SPARE_SECONDS = 60       # A run ends this long before the service would call it lost.
@@ -42,7 +42,10 @@ class Answer:
 
 class Tools(Protocol):
     definitions: list[dict]  # The tools with `max_uses` are web tools, which run at Anthropic.
-    final: str  # The name of the tool that hands in the result.
+    final: tuple[str, ...]  # The names of the tools that hand in a result.
+    saving: tuple[str, ...]  # Those with a short answer that prepare the result. They work after enough was read too.
+
+    page_tokens: int  # What is set aside for one web page.
 
     def use(self, name: str, given: dict) -> Answer: ...
 
@@ -100,7 +103,8 @@ class _Run:
         self._claude, self._assignment, self._spending, self._log = claude, assignment, spending, log
         self._client, self._settings, self._tools = claude.client, claude.settings, assignment.tools
         self._deadline = claude.clock() + claude.settings.run_minutes * 60 - SPARE_SECONDS
-        self._web = WebLimits(self._tools.definitions)
+        self._web = WebLimits(self._tools.definitions, self._tools.page_tokens)
+        self._final = " or ".join(self._tools.final)
         self._waiting: dict[str, str] = {}  # Pages that were asked for: number of the request -> address.
 
     def work(self) -> None:
@@ -126,7 +130,7 @@ class _Run:
                     raise RunFailed("It ended without handing in a result")
                 reminded = True
                 messages.append({"role": "user", "content": "You have not handed in your result yet. "
-                                                            f"Do it now with {self._tools.final}."})
+                                                            f"Do it now with {self._final}."})
                 messages += self._web.take_away()  # Anthropic starts to count from 0 again after a message of ours.
                 continue
             results = self._use_tools(message)
@@ -146,7 +150,7 @@ class _Run:
             request = NextRequest(MOST_OUTPUT, **self._web.left())
             if not self._spending.allows(request):
                 raise RunFailed("The next step could cost more than the limit of "
-                                f"{self._settings.review_budget_usd:.2f} USD")
+                                f"{self._spending.limit_usd:.2f} USD")
             try:
                 client = self._client.with_options(timeout=min(seconds, LONGEST_REQUEST), max_retries=0)
                 message = client.beta.messages.create(
@@ -189,8 +193,9 @@ class _Run:
         return results
 
     def _use(self, name: str, given: dict) -> Answer:
-        if self._has_read_enough() and name != self._tools.final:
-            return Answer(f"You have read enough for one run. Hand in your result now with {self._tools.final}. "
+        if self._has_read_enough() and name not in self._tools.final + self._tools.saving:
+            also = f" These still work before that: {', '.join(self._tools.saving)}." if self._tools.saving else ""
+            return Answer(f"You have read enough for one run. Hand in your result now with {self._final}.{also} "
                           "Say what you could not check.", is_error=True)
         return self._tools.use(name, given)
 
@@ -215,10 +220,10 @@ class WebLimits:
     See https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool#max-uses
     """
 
-    def __init__(self, definitions: list[dict]):
+    def __init__(self, definitions: list[dict], page_tokens: int):
         self._most = {tool["name"]: tool["max_uses"] for tool in definitions if "max_uses" in tool}
         self._used = dict.fromkeys(self._most, 0)
-        self._page_tokens = max((tool.get("max_content_tokens", 0) for tool in definitions), default=0)
+        self._page_tokens = page_tokens
         self._loading: set[str] = set()  # Searches and pages that were asked for and have not arrived.
         self._is_gone = False
 

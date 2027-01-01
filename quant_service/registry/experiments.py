@@ -20,6 +20,7 @@ from quant_service.research import metrics
 from quant_service.research.backtest import Backtest, last_day
 from quant_service.research.report import save_report
 from quant_service.research.trainer import Training, final_test, train
+from quant_service.roles import Role
 from quant_service.rules.spec import Rule
 
 DECIDES_RESULTS = ("config.py", "db/*.py", "data_view/*.py", "rules/*.py", "research/*.py", "registry/*.py")
@@ -48,10 +49,11 @@ def code_version() -> str:
     return digest.hexdigest()[:12]
 
 
-def train_version(conn: sqlite3.Connection, config: Config, rule: Rule, now: datetime) -> Outcome:
+def train_version(conn: sqlite3.Connection, config: Config, rule: Rule, now: datetime,
+                  job_id: int | None = None) -> Outcome:
+    """`job_id`: the background job that does this. None from the command line."""
     version = store.register(conn, rule, now)
-    if version["status"] != Status.DRAFT:
-        raise NotAllowed(f"{_name(version)} is '{version['status']}'. Only a draft can be trained. Change the rule to make a new version")
+    check_can_train(version)
 
     def run(experiment_id: int) -> tuple[Backtest, list[CheckResult], str, dict]:
         training = train(conn, config, rule)
@@ -67,12 +69,18 @@ def train_version(conn: sqlite3.Connection, config: Config, rule: Rule, now: dat
                  "reserved_start": training.plan.reserved_start.date().isoformat(), "variations_tried": len(tried), "unseen_period": period(training.unseen.summary)}
         return training.unseen, results, training_cards(training, results, len(tried)), extra
 
-    return _experiment(conn, config, version, "train", now, run)
+    return _experiment(conn, config, version, "train", now, run, job_id)
 
 
-def submit_version(conn: sqlite3.Connection, config: Config, strategy: str, now: datetime, number: int | None = None) -> Outcome:
-    """The final test. On the free sample this is only practice: nothing is used up and no status changes."""
-    version, practice = store.find_version(conn, strategy, number), config.mode == "sample"
+def check_can_train(version: sqlite3.Row) -> None:
+    if version["status"] != Status.DRAFT:
+        raise NotAllowed(f"{_name(version)} is '{version['status']}'. Only a draft can be trained. Change the rule to make a new version")
+
+
+def check_can_submit(conn: sqlite3.Connection, config: Config, version: sqlite3.Row) -> tuple[dict, list[CheckResult]]:
+    """Raises unless the final test may start. Returns the training's summary and its checks, which are calculated
+    again, because rules that were tried since then make the check on luck stricter."""
+    practice = config.mode == "sample"
     # 'testing' is allowed because an earlier final test may have been interrupted before it finished.
     if version["status"] not in (Status.DRAFT, Status.TESTING):
         raise NotAllowed(f"{_name(version)} is '{version['status']}'. Only a draft can be submitted")
@@ -89,11 +97,20 @@ def submit_version(conn: sqlite3.Connection, config: Config, strategy: str, now:
         failed = [check.name for check in results if not check.passed]
         if failed:
             raise NotAllowed(f"{_name(version)} would fail, so the reserved years stay unused. Failed: {'; '.join(failed)}")
-        if version["status"] == Status.DRAFT:
-            if store.submissions(conn, strategy) >= config.pass_marks.max_submissions:
-                raise NotAllowed(f"{strategy} was already submitted {config.pass_marks.max_submissions} times")
-            with conn:
-                store.change_status(conn, version["id"], Status.TESTING, "Submitted", "owner", now)
+        if (version["status"] == Status.DRAFT
+                and store.submissions(conn, version["strategy_id"]) >= config.pass_marks.max_submissions):
+            raise NotAllowed(f"{version['strategy_id']} was already submitted {config.pass_marks.max_submissions} times")
+    return before, results
+
+
+def submit_version(conn: sqlite3.Connection, config: Config, strategy: str, now: datetime, number: int | None = None,
+                   by: Role = Role.OWNER, job_id: int | None = None) -> Outcome:
+    """The final test. On the free sample this is only practice: nothing is used up and no status changes."""
+    version, practice = store.find_version(conn, strategy, number), config.mode == "sample"
+    before, results = check_can_submit(conn, config, version)
+    if not practice and version["status"] == Status.DRAFT:
+        with conn:
+            store.change_status(conn, version["id"], Status.TESTING, "Submitted", by, now)
 
     def run(experiment_id: int) -> tuple[Backtest, list[CheckResult], str, dict]:
         until = last_day(conn, config.mode)
@@ -107,22 +124,23 @@ def submit_version(conn: sqlite3.Connection, config: Config, strategy: str, now:
                                 "Passed every check" if passed else f"Failed: {results[-1].name}", "checks", now)
         return result, results, checks_card(results, period(before), period(result.summary)), {"unseen_period": period(before)}
 
-    return _experiment(conn, config, version, "final", now, run)
+    return _experiment(conn, config, version, "final", now, run, job_id)
 
 
 Run = Callable[[int], tuple[Backtest, list[CheckResult], str, dict]]
 
 
-def _experiment(conn: sqlite3.Connection, config: Config, version: sqlite3.Row, kind: str, now: datetime, run: Run) -> Outcome:
+def _experiment(conn: sqlite3.Connection, config: Config, version: sqlite3.Row, kind: str, now: datetime, run: Run,
+                job_id: int | None) -> Outcome:
     """Everything `run` saves appears together at the end, or not at all."""
     practice = config.mode == "sample"
     with conn:
         conn.execute("UPDATE experiments SET status = 'failed', error = 'Interrupted' WHERE version_id = ? AND status = 'running'",
                      (version["id"],))
         experiment_id = conn.execute(
-            "INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, started_at) "
-            "VALUES (?, ?, ?, 'running', ?, ?, ?)",
-            (version["id"], kind, practice, code_version(), _settings(config), now.isoformat())).lastrowid
+            "INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, started_at, job_id) "
+            "VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
+            (version["id"], kind, practice, code_version(), _settings(config), now.isoformat(), job_id)).lastrowid
     title = f"{'Training' if kind == 'train' else 'Final test'}: {_name(version)}"
     try:
         with conn:

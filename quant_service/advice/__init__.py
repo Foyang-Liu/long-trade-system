@@ -19,5 +19,15 @@ class TriedEnough(Refused):
     code = "TRIED_ENOUGH"
 
 
+class RoundOver(Refused):
+    """No research round is open, or the work belongs to an earlier one."""
+    code = "ROUND_OVER"
+
+
+class LimitReached(Refused):
+    """One of the limits of a research round."""
+    code = "LIMIT_REACHED"
+
+
 class ReviewInvalid(Exception):
     """The review does not fit the signal. The message says what to change."""

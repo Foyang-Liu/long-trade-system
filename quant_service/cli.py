@@ -129,15 +129,20 @@ def _serve(config: Config, args: argparse.Namespace) -> None:
     print(f"Status page: http://localhost:{port}/status", flush=True)
     if config.keys.owner is None:
         print("You cannot log in to the web pages yet. Stop this, run 'quant keys', and start again.", flush=True)
-    uvicorn.run(create_app(config), host="127.0.0.1", port=port, log_level="warning")
+    if not config.is_practice:
+        uvicorn.run(create_app(config), host="127.0.0.1", port=port, log_level="warning")
+        return
+    from quant_service.jobs.practice import ResearchWorker
+    with ResearchWorker(config, _tools(config), lambda: datetime.now(UTC)):
+        uvicorn.run(create_app(config), host="127.0.0.1", port=port, log_level="warning")
 
 
 def _create_keys(config: Config, args: argparse.Namespace) -> None:
-    from quant_service.config import AGENTS_ENV, create_keys, share_trader_key
+    from quant_service.config import AGENTS_ENV, create_keys, share_agent_keys
     created = create_keys(Path.cwd())
-    if share_trader_key(Path.cwd()):
-        print(f"The Trader's key is now also in {AGENTS_ENV}, the only file with secrets that the AI agents read")
-    print(f"New in the file .env: {' and '.join(created)}. If the service is running, start it again" if created
+    if share_agent_keys(Path.cwd()):
+        print(f"The agents' keys are now also in {AGENTS_ENV}, the only file with secrets that the AI agents read")
+    print(f"New in the file .env: {', '.join(created)}. If the service is running, start it again" if created
           else "Your keys are already in the file .env. For new ones, empty them there first")
     print(f"To log in, open http://localhost:{PORT}/login and paste the value of OWNER_KEY")
 
@@ -176,7 +181,7 @@ def _daily(config: Config, args: argparse.Namespace) -> None:
     except AlreadyRunning as error:
         sys.exit(str(error))
     job = conn.execute("SELECT * FROM jobs WHERE key = ?", (key,)).fetchone()
-    if job["status"] != "done":
+    if job["status"] != queue.JobStatus.DONE:
         sys.exit(f"The daily scan failed: {job['error']}")
     _status(config, args)
     print()

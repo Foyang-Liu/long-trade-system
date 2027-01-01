@@ -40,7 +40,7 @@ def go(copy, tmp_path, monkeypatch):
 
     def go(*script, count=1, config=copy, limits=None, now=datetime(2026, 7, 2, tzinfo=UTC)):
         go.claude, go.sec = FakeClaude(*script), FakeSec()
-        settings = Settings(limits or AgentSettings("claude-haiku-5-5", Effort.HIGH, 10, 0.5, 15),
+        settings = Settings(limits or AgentSettings("claude-haiku-5-5", Effort.HIGH, 10, 0.5, 15, 2, 0.6),
                             tmp_path / "agent-runs", "", "", "")
         files = list(review_practice(Trader(settings, Service(trader(config)), go.claude.client,
                                             Edgar("me@example.com", go.sec.transport), lambda: now), count))
@@ -109,7 +109,7 @@ def test_the_months_budget_stops_it(go, copy):
 
 def test_practice_counts_in_the_agents_own_month(go, copy):
     answer = says(tool("submit_review", **{**REVIEW, "reasons_for": []}), read=80_000, written=1_000)
-    limits = AgentSettings("claude-haiku-5-5", Effort.HIGH, 0.505, 0.5, 15)
+    limits = AgentSettings("claude-haiku-5-5", Effort.HIGH, 0.505, 0.5, 15, 2, 0.6)
     with pytest.raises(AgentError, match="practice included"):
         go(answer, count=3, limits=limits)
     runs = owner(copy).get("/v1/agent-runs").json()

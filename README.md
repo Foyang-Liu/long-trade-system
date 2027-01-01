@@ -18,6 +18,8 @@ The quant trading service, steps 1 to 4:
 
 The first AI agent, the Trader, reviews every signal before it is emailed to you, and it can review practice signals (see [Try the AI Trader](#try-the-ai-trader)). It is optional: without it, or when it fails, you get the plain signals.
 
+The second AI agent, the Researcher, looks for new rules once a month, has the service train and test them, and sends you a report. It needs the full history. Until then you can watch it work in a practice round (see [Try the AI Researcher](#try-the-ai-researcher)).
+
 ## Run it
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which also installs the right Python version. In this folder:
@@ -71,6 +73,20 @@ uv run agents review 12    # review one signal now, also if it failed before
 ```
 
 The email about new signals waits until the reviews are done, for up to 3 hours. After that you get it without them. To switch the Trader off, set `review_signals: false` in `config.yaml` and run `deploy/mac.sh start` again.
+
+## Try the AI Researcher
+
+It uses the same `.env.agents`. If you set up the Trader before the Researcher existed, run `uv run quant keys` once more: it adds the Researcher's key and changes nothing else.
+
+```sh
+uv run quant practice strategies/us-trend-12m.yaml    # if you have not done it since you got new code
+uv run quant --practice serve                         # in one terminal window
+uv run agents practice-round                          # in a second one: a whole round, 1 to 20 minutes
+```
+
+It reads published research, writes down an idea, has the service train it, reads the result and ends with a report. You find the report at http://localhost:8322/research and as an email in `data/practice/emails`. A round stops before it passes $2. On the free sample nearly every rule fails, and the results mean nothing: this shows only that everything works.
+
+**With the full history**, a round starts by itself on the first weekend of each month, as part of `agents run`. The report comes by email and is at http://localhost:8321/research. The Researcher can train at most 6 rules in a round and start one final test, 4 in a year. A rule that passes only starts a paper trial. To switch the Researcher off, set `find_rules: false` in `config.yaml` and run `deploy/mac.sh start` again.
 
 ## Run it every day
 

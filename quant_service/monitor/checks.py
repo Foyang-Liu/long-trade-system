@@ -6,18 +6,19 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from pathlib import Path
 
-from quant_service.advice.programs import agent_program, reviews_expected
+from quant_service.advice.programs import agent_program, reviews_expected, rounds_expected
 from quant_service.advice.runs import spent_this_month
 from quant_service.calendar import NEW_YORK, latest_complete_day, utc_minute
 from quant_service.config import Config
 from quant_service.db.queries import SOUND_PRICE, last_good_day
 from quant_service.ingestion.sharadar import AccessDenied
-from quant_service.jobs.queue import JobKind, last_job
+from quant_service.jobs.queue import RESEARCH, JobKind, JobStatus, last_job
 from quant_service.monitor.backup import newest_backup
 from quant_service.monitor.service_runs import last_service_run, restarts_since
 from quant_service.notifier.events import EventType
 from quant_service.notifier.mailer import failing_since
 from quant_service.portfolio.trades import books
+from quant_service.registry.store import ExperimentStatus
 from quant_service.roles import Role
 
 GOOD_COVERAGE = 0.99  # Below this, but above quality.min_coverage, the run counts with a warning.
@@ -30,7 +31,8 @@ CRASHES_IN_AN_HOUR = 3
 SIGNAL_LATE, SIGNAL_STUCK = timedelta(hours=3.5), timedelta(hours=6.5)
 AGENTS_SILENT, AGENTS_GONE = timedelta(minutes=10), timedelta(hours=1)  # They show a sign of life every minute.
 UNREVIEWED_DAYS = 3
-FORGET_UNREVIEWED = timedelta(days=7)
+UNFINISHED_ROUNDS = 2
+FORGET = timedelta(days=7)
 MUCH_SPENT = 0.8
 SWITCHED_OFF = "Switched off in config.yaml. Signals come without a review"
 EMAIL_BROKEN = timedelta(hours=1)
@@ -60,6 +62,7 @@ class Name(StrEnum):
     BACKUP = "Backup"
     AGENTS = "Agent program"
     TRADER = "Trader"
+    RESEARCHER = "Researcher"
     SPENDING = "AI spending"
 
 
@@ -74,7 +77,8 @@ def run_checks(conn: sqlite3.Connection, config: Config, now: datetime) -> list[
     return [_service(conn, now), _market_data(conn, now), _data_issues(conn), _subscription(conn), _scan(conn, now),
             _signals(conn, now), _email(conn, config, now), _research(conn, now), _disk(config.database),
             _backup(conn, config, now),
-            _agents(conn, config, now), _trader(conn, config, now), _spending(conn, config, now)]
+            _agents(conn, config, now), _trader(conn, config, now),
+            _researcher(conn, config, now), _spending(conn, config, now)]
 
 
 def overall(checks: list[Check]) -> Level:
@@ -109,7 +113,7 @@ def _market_data(conn: sqlite3.Connection, now: datetime) -> Check:
                      f"Download started at {utc_minute(last['started_at'])} UTC and has not finished")
     if last["status"] == "failed":
         job = last_job(conn, JobKind.DAILY)
-        if job and job["status"] == "queued" and job["attempts"]:
+        if job and job["status"] == JobStatus.QUEUED and job["attempts"]:
             return Check(name, Level.WARNING, f"{last['error']}. Next try at {job['next_try_at'][11:16]} UTC")
         return Check(name, Level.PROBLEM, f"Last download failed. {last['error']}")
     missing = _owned_without_price(conn, good)
@@ -171,8 +175,9 @@ def _service(conn: sqlite3.Connection, now: datetime) -> Check:
     if run["stopped_at"]:
         return Check(Name.SERVICE, Level.WARNING, f"Stopped by hand at {utc_minute(run['stopped_at'])} UTC. Run: "
                                                   "quant run")
-    busy = conn.execute("SELECT 1 FROM jobs WHERE status = 'running' AND started_at > ?",
-                        ((now - LONG_DOWNLOAD).isoformat(),)).fetchone()
+    busy = conn.execute("SELECT 1 FROM jobs WHERE status = 'running' AND started_at > CASE WHEN kind IN (?, ?) "
+                        "THEN ? ELSE ? END", (*RESEARCH, (now - LONG_TRAINING).isoformat(),
+                                              (now - LONG_DOWNLOAD).isoformat())).fetchone()
     if busy is None and datetime.fromisoformat(run["heartbeat_at"]) < now - SILENT:
         return Check(Name.SERVICE, Level.PROBLEM, f"Not running. Last sign of life at "
                                                   f"{utc_minute(run['heartbeat_at'])} UTC. Run: quant run")
@@ -192,7 +197,7 @@ def _scan(conn: sqlite3.Connection, now: datetime) -> Check:
         day = given_up["key"].rsplit(":", 1)[1]
         return Check(Name.SCAN, Level.PROBLEM, f"Gave up on {day} after {given_up['attempts']} tries. "
                                                f"{given_up['error']}")
-    if job and ((job["status"], job["attempts"]) in (("queued", 0), ("running", 1))) and (  # The first try.
+    if job and ((job["status"], job["attempts"]) in ((JobStatus.QUEUED, 0), (JobStatus.RUNNING, 1))) and (  # The first try.
             now - datetime.fromisoformat(job["started_at"] or job["created_at"]) < LONG_DOWNLOAD):
         return Check(Name.SCAN, Level.OK, f"Busy with {expected}")
     if last is None and job is None:
@@ -235,12 +240,12 @@ def _email(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
 def _research(conn: sqlite3.Connection, now: datetime) -> Check:
     rows = conn.execute("SELECT status, started_at, error FROM experiments ORDER BY id DESC LIMIT ?",
                         (FAILED_RESEARCH_RUNS,)).fetchall()
-    if len(rows) == FAILED_RESEARCH_RUNS and all(row["status"] == "failed" for row in rows):
+    if len(rows) == FAILED_RESEARCH_RUNS and all(row["status"] == ExperimentStatus.FAILED for row in rows):
         return Check(Name.RESEARCH, Level.PROBLEM, f"The last {FAILED_RESEARCH_RUNS} runs stopped. {rows[0]['error']}")
-    if rows and rows[0]["status"] == "running" and now - datetime.fromisoformat(rows[0]["started_at"]) > LONG_TRAINING:
+    if rows and rows[0]["status"] == ExperimentStatus.RUNNING and now - datetime.fromisoformat(rows[0]["started_at"]) > LONG_TRAINING:
         return Check(Name.RESEARCH, Level.WARNING, f"A run started at {utc_minute(rows[0]['started_at'])} UTC and has "
                                                    "not finished")
-    is_busy = bool(rows) and rows[0]["status"] == "running"
+    is_busy = bool(rows) and rows[0]["status"] == ExperimentStatus.RUNNING
     return Check(Name.RESEARCH, Level.OK, "A run is busy" if is_busy else "No open runs")
 
 
@@ -254,9 +259,18 @@ def _backup(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
 
 
 def _agents(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
-    name, program = Name.AGENTS, agent_program(conn, Role.TRADER)
-    if not config.agents.review_signals:
-        return Check(name, Level.OK, SWITCHED_OFF)
+    """The worse of the two agents, which share one program."""
+    checks = []
+    if config.agents.review_signals:
+        checks.append(_program(conn, Role.TRADER, now, "Signals come later, and without a review"))
+    if rounds_expected(conn, config):
+        checks.append(_program(conn, Role.RESEARCHER, now, "Research rounds do not go on"))
+    return max(checks, key=lambda check: list(Level).index(check.status)) if checks else Check(Name.AGENTS, Level.OK,
+                                                                                               SWITCHED_OFF)
+
+
+def _program(conn: sqlite3.Connection, agent: Role, now: datetime, effect: str) -> Check:
+    name, program = Name.AGENTS, agent_program(conn, agent)
     if program is None:
         return Check(name, Level.OK, "Never started. Signals come without a review")
     if program["stopped_at"]:
@@ -267,11 +281,33 @@ def _agents(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
     silent = now - datetime.fromisoformat(max(program["seen_at"], service["started_at"] if service else ""))
     if silent > AGENTS_SILENT:
         return Check(name, Level.PROBLEM if silent > AGENTS_GONE else Level.WARNING,
-                     f"Last sign of life at {utc_minute(program['seen_at'])} UTC. Signals come later, and without a "
-                     "review")
+                     f"Last sign of life of the {agent.capitalize()} at {utc_minute(program['seen_at'])} UTC. {effect}")
     if program["problem"]:
-        return Check(name, Level.WARNING, f"It cannot review signals now. {program['problem']}")
+        return Check(name, Level.WARNING, f"The {agent.capitalize()} cannot work now. {program['problem']}")
     return Check(name, Level.OK, f"Running since {utc_minute(program['started_at'])} UTC")
+
+
+def _researcher(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
+    """Finding no good rule is a normal result. Not getting to the end of a round is not."""
+    name = Name.RESEARCHER
+    if not config.agents.find_rules:
+        return Check(name, Level.OK, "Switched off in config.yaml")
+    if config.mode != "full":
+        return Check(name, Level.OK, "Rounds start once you have the full history. On the free sample, only by hand")
+    if agent_program(conn, Role.RESEARCHER) is None:
+        return Check(name, Level.OK, "Never started")
+    rounds = conn.execute("SELECT * FROM research_rounds WHERE status = 'closed' ORDER BY id DESC LIMIT ?",
+                          (UNFINISHED_ROUNDS,)).fetchall()
+    if not rounds:
+        return Check(name, Level.OK, "No round has ended yet")
+    last = rounds[0]
+    if last["unfinished_because"] is None:
+        return Check(name, Level.OK, f"The round {last['name']} was finished")
+    if datetime.fromisoformat(last["closed_at"]) < now - FORGET:
+        return Check(name, Level.OK, f"The last round, {last['name']}, was not finished")
+    always = len(rounds) == UNFINISHED_ROUNDS and all(row["unfinished_because"] for row in rounds)
+    return Check(name, Level.PROBLEM if always else Level.WARNING,
+                 f"The round {last['name']} was not finished. {last['unfinished_because']}")
 
 
 def _trader(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
@@ -284,7 +320,7 @@ def _trader(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
         "JOIN signals s ON s.id = json_extract(e.payload, '$.signal_id') "
         "WHERE e.type = ? AND e.recipient = ? AND e.status = 'confirmed' GROUP BY s.date ORDER BY s.date DESC LIMIT ?",
         (EventType.SIGNAL_CREATED, Role.OWNER, UNREVIEWED_DAYS)).fetchall()
-    if not days or datetime.fromisoformat(days[0]["created"]) < now - FORGET_UNREVIEWED:
+    if not days or datetime.fromisoformat(days[0]["created"]) < now - FORGET:
         return Check(Name.TRADER, Level.OK, "No signals in the last week")
     if not days[0]["missing"]:
         return Check(Name.TRADER, Level.OK, "All signals of the last scan were reviewed")
@@ -297,11 +333,12 @@ def _trader(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
 
 def _spending(conn: sqlite3.Connection, config: Config, now: datetime) -> Check:
     """The agents' own count includes practice, which the service does not see."""
-    limits, program = config.agents, agent_program(conn, Role.TRADER)
-    if not reviews_expected(conn, limits):
+    limits = config.agents
+    if not (reviews_expected(conn, limits) or rounds_expected(conn, config)):
         return Check(Name.SPENDING, Level.OK, "Not in use")
-    reported = program["spent_usd"] if program["seen_at"][:7] == now.isoformat()[:7] else 0
-    spent = max(spent_this_month(conn, now), reported)
+    programs = [program for agent in (Role.TRADER, Role.RESEARCHER) if (program := agent_program(conn, agent))]
+    reported = [program["spent_usd"] for program in programs if program["seen_at"][:7] == now.isoformat()[:7]]
+    spent = max(spent_this_month(conn, now), *reported, 0)
     detail = f"{spent:.2f} of {limits.monthly_budget_usd:.2f} USD this month"
     if spent + limits.review_budget_usd > limits.monthly_budget_usd:
         return Check(Name.SPENDING, Level.PROBLEM, f"{detail}. That is not enough for another review")

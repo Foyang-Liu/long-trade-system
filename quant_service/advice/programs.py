@@ -6,7 +6,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from quant_service.advice.runs import close_runs_of, mark_seen
-from quant_service.config import AgentSettings
+from quant_service.config import AgentSettings, Config
 from quant_service.roles import Role
 
 
@@ -36,6 +36,12 @@ def save_sign_of_life(conn: sqlite3.Connection, agent: Role, sign: SignOfLife, n
 def agent_program(conn: sqlite3.Connection, agent: Role) -> sqlite3.Row | None:
     """None if it was never started."""
     return conn.execute("SELECT * FROM agent_programs WHERE agent = ?", (agent,)).fetchone()
+
+
+def rounds_expected(conn: sqlite3.Connection, config: Config) -> bool:
+    """Whether research rounds start by themselves. On the free sample they would cost money and prove nothing."""
+    return (config.mode == "full" and config.agents.find_rules
+            and agent_program(conn, Role.RESEARCHER) is not None)
 
 
 def reviews_expected(conn: sqlite3.Connection, settings: AgentSettings) -> bool:

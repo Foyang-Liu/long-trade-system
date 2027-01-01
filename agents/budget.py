@@ -61,7 +61,7 @@ class Spending:
     """Adds up what one run uses."""
 
     def __init__(self, model: str, limit_usd: float):
-        self._price, self._limit = price_of(model), limit_usd
+        self._price, self.limit_usd = price_of(model), limit_usd
         self.input_tokens = self.cached_tokens = self.output_tokens = self.searches = 0
         self.cost_usd = 0.0
         self.context = 0  # Tokens in the conversation so far, so in the next request.
@@ -80,8 +80,8 @@ class Spending:
         self.output_tokens += usage.output_tokens
         self.searches += searches
         # The sum counts the same text once for every round. The request itself is only as long as the one before plus
-        # what was new.
-        self._prompt = min(read, self._prompt + usage.input_tokens + stored) if self._prompt else read
+        # what was new. Before the first one, only our guess is known: `context`, as nothing was answered yet.
+        self._prompt = min(read, (self._prompt or self.context) + usage.input_tokens + stored)
         self.context = self._prompt + usage.output_tokens
 
     def add_text(self, text: str) -> None:
@@ -93,7 +93,7 @@ class Spending:
         self.cost_usd += self._most(request)
 
     def allows(self, request: NextRequest) -> bool:
-        return self.cost_usd + self._most(request) <= self._limit
+        return self.cost_usd + self._most(request) <= self.limit_usd
 
     def _most(self, request: NextRequest) -> float:
         """Every search and page is a round of its own, and each round reads the whole conversation again."""
@@ -108,7 +108,7 @@ class Spending:
 
 
 class MonthUsedUp(AgentError):
-    """Nothing can be reviewed until next month, unless you raise the limit."""
+    """The agents cannot work until next month, unless you raise the limit."""
 
 
 class Month:
@@ -118,15 +118,15 @@ class Month:
     def __init__(self, path: Path, settings: AgentSettings):
         self._path, self._settings = path, settings
 
-    def start(self, run: str, now: datetime) -> None:
-        """Raises if this run could go over the month's limit."""
+    def start(self, run: str, now: datetime, most_usd: float) -> None:
+        """Raises if this run could go over the month's limit. `most_usd`: what it may cost."""
         with self._alone():  # So that two runs cannot both take the last of the budget.
             spent, limit = self.spent(now), self._settings.monthly_budget_usd
-            if spent + self._settings.review_budget_usd > limit:
+            if spent + most_usd > limit:
                 raise MonthUsedUp(f"The agents used {spent:.2f} of {limit:.2f} USD this month, practice included. What "
-                                  "is left is not enough for another review. The limit is monthly_budget_usd in "
+                                  "is left is not enough for another run. The limit is monthly_budget_usd in "
                                   "config.yaml")
-            self._write(run, now, self._settings.review_budget_usd)
+            self._write(run, now, most_usd)
 
     def finish(self, run: str, now: datetime, cost_usd: float) -> None:
         self._write(run, now, cost_usd)

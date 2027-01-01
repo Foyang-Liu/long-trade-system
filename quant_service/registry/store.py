@@ -8,6 +8,7 @@ from enum import StrEnum
 from quant_service.calendar import NEW_YORK
 from quant_service.notifier.events import EventType, add_event
 from quant_service.registry.checks import CheckResult
+from quant_service.roles import Role
 from quant_service.rules.spec import Rule
 
 
@@ -18,6 +19,12 @@ class Status(StrEnum):
     PAPER = "paper"
     LIVE = "live"
     RETIRED = "retired"
+
+
+class ExperimentStatus(StrEnum):
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"  # It stopped. A rule that did not pass its checks is DONE.
 
 
 MOVES: dict[Status, set[Status]] = {
@@ -40,13 +47,18 @@ def rule_hash(rule: Rule) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def register(conn: sqlite3.Connection, rule: Rule, now: datetime) -> sqlite3.Row:
+def known_version(conn: sqlite3.Connection, rule: Rule) -> sqlite3.Row | None:
+    """The version that already has this rule."""
+    known = conn.execute("SELECT * FROM strategy_versions WHERE rule_hash = ?", (rule_hash(rule),)).fetchone()
+    if known and known["strategy_id"] != rule.strategy:
+        raise NotAllowed(f"This is the same rule as {known['strategy_id']} version {known['version']}")
+    return known
+
+
+def register(conn: sqlite3.Connection, rule: Rule, now: datetime, by: Role = Role.OWNER) -> sqlite3.Row:
     """Find this rule's version, or save it as a new draft."""
-    fingerprint = rule_hash(rule)
-    known = conn.execute("SELECT * FROM strategy_versions WHERE rule_hash = ?", (fingerprint,)).fetchone()
+    known = known_version(conn, rule)
     if known:
-        if known["strategy_id"] != rule.strategy:
-            raise NotAllowed(f"This is the same rule as {known['strategy_id']} version {known['version']}")
         return known
     with conn:
         conn.execute("INSERT OR IGNORE INTO strategies VALUES (?, ?, ?, ?)",
@@ -55,13 +67,18 @@ def register(conn: sqlite3.Connection, rule: Rule, now: datetime) -> sqlite3.Row
                                (rule.strategy,)).fetchone()
         version_id = conn.execute(
             "INSERT INTO strategy_versions (strategy_id, version, rule, rule_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-            (rule.strategy, number, rule.model_dump_json(), fingerprint, now.isoformat())).lastrowid
-        _history(conn, version_id, None, Status.DRAFT, "Created", "owner", now)
+            (rule.strategy, number, rule.model_dump_json(), rule_hash(rule), now.isoformat())).lastrowid
+        _history(conn, version_id, None, Status.DRAFT, "Created", by, now)
     return get_version(conn, version_id)
 
 
 def get_version(conn: sqlite3.Connection, version_id: int) -> sqlite3.Row:
     return conn.execute("SELECT * FROM strategy_versions WHERE id = ?", (version_id,)).fetchone()
+
+
+def created_by(conn: sqlite3.Connection, version_id: int) -> str:
+    return conn.execute("SELECT changed_by FROM strategy_status_history WHERE version_id = ? AND from_status IS NULL",
+                        (version_id,)).fetchone()[0]
 
 
 def find_version(conn: sqlite3.Connection, strategy: str, number: int | None = None) -> sqlite3.Row:
@@ -135,6 +152,10 @@ def experiments(conn: sqlite3.Connection, version_id: int) -> list[sqlite3.Row]:
 
 
 def newest_checks(conn: sqlite3.Connection, version_id: int) -> list[CheckResult]:
-    rows = conn.execute("SELECT * FROM check_results WHERE version_id = ? AND experiment_id = "
-                        "(SELECT MAX(experiment_id) FROM check_results WHERE version_id = ?) ORDER BY id", (version_id, version_id))
+    newest = conn.execute("SELECT MAX(experiment_id) FROM check_results WHERE version_id = ?", (version_id,)).fetchone()[0]
+    return checks_of(conn, newest)
+
+
+def checks_of(conn: sqlite3.Connection, experiment_id: int | None) -> list[CheckResult]:
+    rows = conn.execute("SELECT * FROM check_results WHERE experiment_id = ? ORDER BY id", (experiment_id,))
     return [CheckResult(r["check_name"], r["value"], r["pass_mark"], bool(r["passed"])) for r in rows]
