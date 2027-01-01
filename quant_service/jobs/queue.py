@@ -1,6 +1,7 @@
 """The list of jobs. Every job has a unique key, so asking for it twice does nothing."""
 import json
 import sqlite3
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from enum import StrEnum
 
@@ -9,6 +10,19 @@ class JobKind(StrEnum):
     DAILY = "daily"    # Download, check, and scan.
     BACKUP = "backup"
     WEEKLY = "weekly"  # The summary email.
+    TRAIN = "train"
+    FINAL = "final"    # The final test of a strategy.
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"  # Given up, or cancelled.
+
+
+RESEARCH = (JobKind.TRAIN, JobKind.FINAL)
+BUSY = (JobStatus.QUEUED, JobStatus.RUNNING)
 
 
 def add_job(conn: sqlite3.Connection, key: str, kind: JobKind, payload: dict, now: datetime) -> None:
@@ -52,6 +66,12 @@ def recover(conn: sqlite3.Connection, tries: int, now: datetime) -> None:
     with conn:
         conn.execute("UPDATE jobs SET status = CASE WHEN crashes + 1 < ? THEN 'queued' ELSE 'failed' END, crashes = crashes + 1, error = 'Interrupted', "
                      "next_try_at = ?, finished_at = ? WHERE status = 'running'", (tries, now.isoformat(), now.isoformat()))
+
+
+def cancel(conn: sqlite3.Connection, job_ids: Iterable[int], why: str, now: datetime) -> None:
+    """Only jobs that have not started. Runs inside the caller's transaction."""
+    conn.executemany("UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status = 'queued'",
+                     [(why, now.isoformat(), job_id) for job_id in job_ids])
 
 
 def get_job(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:

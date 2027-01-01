@@ -5,6 +5,7 @@ Yours are emailed. Agents fetch theirs from the API and confirm them.
 """
 import json
 import sqlite3
+from collections.abc import Collection
 from datetime import datetime
 from enum import StrEnum
 
@@ -14,6 +15,12 @@ from quant_service.roles import Role
 class EventType(StrEnum):
     SIGNAL_CREATED = "signal.created"
     STATUS_CHANGED = "strategy.status_changed"
+    RESEARCH_DUE = "research.due"
+    EXPERIMENT_FINISHED = "experiment.finished"
+    ROUND_CLOSED = "research.closed"
+
+
+FOR_RESEARCHER = (EventType.RESEARCH_DUE, EventType.EXPERIMENT_FINISHED)
 
 
 def add_event(conn: sqlite3.Connection, kind: EventType, payload: dict, now: datetime,
@@ -21,6 +28,12 @@ def add_event(conn: sqlite3.Connection, kind: EventType, payload: dict, now: dat
     """Runs inside the caller's transaction."""
     conn.execute("INSERT INTO events (type, recipient, payload, next_try_at, created_at) VALUES (?, ?, ?, ?, ?)",
                  (kind, recipient, json.dumps(payload), now.isoformat(), now.isoformat()))
+
+
+def expire_events(conn: sqlite3.Connection, recipient: Role, kinds: Collection[EventType]) -> None:
+    """Nobody needs to work on these any more. Runs inside the caller's transaction."""
+    conn.executemany("UPDATE events SET status = 'expired' WHERE recipient = ? AND status = 'pending' AND type = ?",
+                     [(recipient, kind) for kind in kinds])
 
 
 def list_events(conn: sqlite3.Connection, recipient: Role, status: str | None = None, limit: int = 100) -> list[dict]:

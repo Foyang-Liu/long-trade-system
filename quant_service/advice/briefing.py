@@ -15,6 +15,7 @@ from quant_service.calendar import NEW_YORK
 from quant_service.data_view import DataView
 from quant_service.portfolio.value import portfolio
 from quant_service.registry import store
+from quant_service.registry.store import ExperimentStatus
 from quant_service.rules.factors import FACTORS, FactorData
 from quant_service.scanner.model import performance
 
@@ -141,20 +142,26 @@ def _strategy(conn: sqlite3.Connection, version_id: int) -> dict:
     version = store.get_version(conn, version_id)
     rule = json.loads(version["rule"])
     training = next((json.loads(run["summary"]) for run in store.experiments(conn, version_id)
-                     if run["kind"] == "train" and run["status"] == "done"), None)
-    model = performance(conn, version_id)
-    values = model.values if model else None
+                     if run["kind"] == "train" and run["status"] == ExperimentStatus.DONE), None)
     return {
         "name": version["strategy_id"], "version": version["version"], "status": version["status"],
         "idea": rule["idea"], "buy_when": rule["buy_when"], "sell_when": rule["sell_when"],
         "min_holding_months": rule["min_holding_months"], "params": json.loads(version["chosen_params"] or "{}"),
         # Only the training years. The final test's figures stay with the owner.
         "backtest": {name: training.get(name) for name in BACKTEST} if training else None,
-        "model_portfolio": {
-            "since": values.index[0].date().isoformat(), "stocks": len(model.held),
-            "change": _change(values["value"].iloc[-1], values["value"].iloc[0]),
-            "index_change": _change(values["index_value"].iloc[-1], values["index_value"].iloc[0])} if model else None,
+        "model_portfolio": model_facts(conn, version_id),
     }
+
+
+def model_facts(conn: sqlite3.Connection, version_id: int) -> dict | None:
+    """How the pretend account of a version does since its paper trial began. None if it has none."""
+    model = performance(conn, version_id)
+    if model is None:
+        return None
+    values = model.values
+    return {"since": values.index[0].date().isoformat(), "stocks": len(model.held),
+            "change": _change(values["value"].iloc[-1], values["value"].iloc[0]),
+            "index_change": _change(values["index_value"].iloc[-1], values["index_value"].iloc[0])}
 
 
 def _known(value: float) -> float | None:

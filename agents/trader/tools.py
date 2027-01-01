@@ -12,8 +12,10 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from agents.runner import Answer
+from agents.schemas import or_nothing, schema, web_tools
 from agents.sources.edgar import Filing, FilingsUnavailable
 from agents.sources.filings import count_parts, part, section_start
+from agents.web_pages import same_page
 from quant_service.advice import ReviewInvalid
 from quant_service.advice.reviews import (
     ALLOWED,
@@ -45,22 +47,7 @@ class Filings(Protocol):
     def text(self, filing: Filing) -> str: ...
 
 
-WEB = [
-    # "direct": the results come straight back, so that the program can see which pages were really opened.
-    {"type": "web_search_20260318", "name": "web_search", "max_uses": MOST_SEARCHES, "allowed_callers": ["direct"]},
-    # Only pages that a search or another page led to. A filing is read with read_filing.
-    {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": MOST_PAGES, "allowed_callers": ["direct"],
-     "max_content_tokens": PAGE_TOKENS, "url_sources": {"client_tool_results": {"type": "none"}}},
-]
-
-
-def schema(**properties: dict) -> dict:
-    """An object in which every property is needed."""
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
-
-def _or_nothing(content: dict) -> dict:
-    return {"anyOf": [content, {"type": "null"}]}
+WEB = web_tools(MOST_SEARCHES, MOST_PAGES, PAGE_TOKENS)  # A filing is read with read_filing.
 
 
 def definitions(action: str, web: list[dict]) -> list[dict]:
@@ -92,14 +79,14 @@ def definitions(action: str, web: list[dict]) -> list[dict]:
                         "Factors', 'Legal Proceedings' or 'Liquidity'.",
          "input_schema": schema(
              number={**text, "description": "The number from list_filings"},
-             section=_or_nothing({**text, "description": "Words from the title of the section. null: the beginning"}),
+             section=or_nothing({**text, "description": "Words from the title of the section. null: the beginning"}),
              part={"type": "integer", "description": "1 for the first part, 2 to read on"})},
         *web,
         {"name": FINAL, "strict": True, "description": "Hand in the review. This ends your work.",
          "input_schema": schema(
              verdict={**text, "enum": list(ALLOWED[Side(action)])},
-             skip_reason=_or_nothing({**text, "enum": skip}),
-             proof={**_or_nothing(proof), "description": "Needed with every skip_reason except too_concentrated. "
+             skip_reason=or_nothing({**text, "enum": skip}),
+             proof={**or_nothing(proof), "description": "Needed with every skip_reason except too_concentrated. "
                                                          "Otherwise null"},
              summary={**text, "description": f"3 or 4 short sentences, about {SUMMARY_WORDS} words"},
              reasons_for={**reasons, "description": "What speaks for following the signal, whatever your verdict "
@@ -121,7 +108,7 @@ class TraderTools:
     look_up: Callable[[int], dict]  # The facts of a stock, by its number at the service.
     web: list[dict]
 
-    final = FINAL
+    final, saving, page_tokens = (FINAL,), (), PAGE_TOKENS  # News is rarely a PDF, which can be longer.
 
     def __post_init__(self) -> None:
         self.definitions = definitions(self.briefing["signal"]["action"], self.web)
@@ -142,7 +129,7 @@ class TraderTools:
             return Answer(str(error), is_error=True)
 
     def page_opened(self, text: str, *addresses: str) -> None:
-        for page in {_same_page(address) for address in addresses if address}:
+        for page in {same_page(address) for address in addresses if address}:
             self._texts[page] = f"{self._texts.get(page, '')}\n{_plain(text)}"  # A filing is read in parts.
 
     def _stock_facts(self, given: dict) -> Answer:
@@ -261,7 +248,7 @@ class TraderTools:
 
     def _check_links(self, review: Review) -> list[str]:
         links = [reason.source for reason in (*review.reasons_for, *review.reasons_against) if reason.source]
-        return [f"You did not open {link}" for link in links if _same_page(link) not in self._texts]
+        return [f"You did not open {link}" for link in links if same_page(link) not in self._texts]
 
     def _check_proof(self, review: Review) -> list[str]:
         """Code cannot judge if the words mean what the Trader says. But they are really there, and you see them."""
@@ -271,7 +258,7 @@ class TraderTools:
         problems = []
         if review.skip_reason == SkipReason.WRONG_DATA and not _is_sec(proof.source):
             problems.append("proof.source: wrong_data needs a link to the company's own filing at the SEC")
-        page = self._texts.get(_same_page(proof.source))
+        page = self._texts.get(same_page(proof.source))
         if page is None:
             problems.append(f"proof.source: you did not open {proof.source}")
         elif not page.strip():
@@ -291,12 +278,6 @@ def _explain(problem: dict) -> str:
         return (f"{place}: {length} characters, and at most {limit} are allowed. "
                 f"Leave out at least {too_many + 10} words")
     return f"{place}: {problem['msg']}"
-
-
-def _same_page(address: str) -> str:
-    """Without the parts that do not change which page it is."""
-    parts = urlsplit(address.strip())
-    return f"{(parts.hostname or '').removeprefix('www.')}{parts.path.rstrip('/')}?{parts.query}"
 
 
 def _is_sec(address: str) -> bool:

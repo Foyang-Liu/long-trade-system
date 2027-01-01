@@ -18,13 +18,16 @@ from quant_service.config import PORT, PRACTICE_PORT
 from quant_service.lock import AlreadyRunning, hold
 
 EVERYTHING = ("ANTHROPIC_API_KEY", "TRADER_KEY", "SEC_CONTACT")
+FOR_RESEARCH = ("ANTHROPIC_API_KEY", "RESEARCHER_KEY")
 REAL_SERVICE = f"http://localhost:{PORT}"
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agents", description="AI agents that advise on signals. They never trade")
+    parser = argparse.ArgumentParser(
+        prog="agents", description="AI agents that advise on signals and look for new rules. They never trade")
     commands = parser.add_subparsers(dest="command", required=True)
-    daily = commands.add_parser("run", help="all day: review every new signal before it is emailed to you")
+    daily = commands.add_parser("run", help="all day: review every new signal before it is emailed to you, and do the "
+                                              "monthly research round")
     daily.set_defaults(run=_run)
     review = commands.add_parser("review", help="review one signal now, also if it failed before")
     review.add_argument("signal", type=int)
@@ -36,6 +39,11 @@ def _parser() -> argparse.ArgumentParser:
     practice.add_argument("--address", default=f"http://localhost:{PRACTICE_PORT}",
                           help="where the practice copy runs")
     practice.set_defaults(run=_practice)
+    research = commands.add_parser(
+        "practice-round", help="a whole research round on the practice copy. First start: quant --practice serve")
+    research.add_argument("--address", default=f"http://localhost:{PRACTICE_PORT}",
+                          help="where the practice copy runs")
+    research.set_defaults(run=_practice_round)
     cases = commands.add_parser("cases", help="let the real AI review made-up signals with a known right answer")
     cases.add_argument("--model", choices=list(PRICES), help="the one in config.yaml if you leave this out")
     cases.add_argument("--limit", type=float,
@@ -60,10 +68,18 @@ def _clock() -> datetime:
     return datetime.now(UTC)
 
 
+def _client(address: str, key: str) -> httpx.Client:
+    return httpx.Client(base_url=address, trust_env=False, timeout=60, headers={"Authorization": f"Bearer {key}"})
+
+
 def _service(settings: Settings, address: str):
     from agents.service import Service
-    return Service(httpx.Client(base_url=address, trust_env=False, timeout=60,
-                                headers={"Authorization": f"Bearer {settings.trader_key}"}))
+    return Service(_client(address, settings.trader_key))
+
+
+def _research_service(settings: Settings, address: str):
+    from agents.researcher.service import ResearchService
+    return ResearchService(_client(address, settings.researcher_key))
 
 
 def _trader(address: str):
@@ -75,7 +91,15 @@ def _trader(address: str):
                   _clock)
 
 
+def _researcher(settings: Settings, address: str):
+    from agents.researcher.record import Researcher
+    price_of(settings.agents.model)
+    return Researcher(settings, _research_service(settings, address), connect(settings.anthropic_key), _clock)
+
+
 def _run(args: argparse.Namespace) -> None:
+    from agents.program import run_together
+    from agents.researcher.daily import Rounds
     from agents.trader.daily import Daily
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", force=True)
     logging.getLogger("httpx").setLevel(logging.WARNING)  # It would write a line for every request.
@@ -83,13 +107,23 @@ def _run(args: argparse.Namespace) -> None:
     # When the operating system stops the program, leave properly, so that the service knows.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     trader = _trader(REAL_SERVICE)
-    if not trader.settings.agents.review_signals:
+    settings, programs = trader.settings, []
+    if settings.agents.review_signals:
+        programs.append(Daily(trader))
+    else:
         print("The Trader is switched off: review_signals is false in config.yaml", flush=True)
+    if not settings.agents.find_rules:
+        print("The Researcher is switched off: find_rules is false in config.yaml", flush=True)
+    elif not settings.researcher_key:  # The Trader must not stop because a new key is missing.
+        print("The Researcher does not run yet: .env.agents has no RESEARCHER_KEY. Run: uv run quant keys", flush=True)
+    else:
+        programs.append(Rounds(_researcher(settings, REAL_SERVICE)))
+    if not programs:
         return
     try:
-        with hold(trader.settings.lock_file, "The agents are already running. See: uv run agents status"):
-            print(f"The agents are running, with {trader.settings.agents.model}. Stop them with Ctrl+C.", flush=True)
-            Daily(trader).run(threading.Event())
+        with hold(settings.lock_file, "The agents are already running. See: uv run agents status"):
+            print(f"The agents are running, with {settings.agents.model}. Stop them with Ctrl+C.", flush=True)
+            run_together(programs, threading.Event())
     except AlreadyRunning as error:
         sys.exit(str(error))
 
@@ -114,11 +148,20 @@ def _status(args: argparse.Namespace) -> None:
             state = "not running. Start it with: deploy/mac.sh start"
     except AlreadyRunning:
         state = "running"
-    print(f"Agent program: {state if limits.review_signals else 'switched off in config.yaml'}\nModel: {limits.model}")
+    is_used = limits.review_signals or (limits.find_rules and settings.researcher_key)
+    print(f"Agent program: {state if is_used else 'switched off in config.yaml'}\nModel: {limits.model}")
     print(f"Spent this month: {Month(settings.spending_file, limits).spent(_clock()):.2f} of "
           f"{limits.monthly_budget_usd:.2f} USD")
-    waiting = [str(signal.signal_id) for signal in _service(settings, REAL_SERVICE).waiting()]
-    print(f"Signals waiting for a review: {', '.join(waiting) or 'none'}")
+    if limits.review_signals:
+        waiting = [str(signal.signal_id) for signal in _service(settings, REAL_SERVICE).waiting()]
+        print(f"Signals waiting for a review: {', '.join(waiting) or 'none'}")
+    else:
+        print("The Trader is switched off in config.yaml")
+    if limits.find_rules and settings.researcher_key:
+        current = _research_service(settings, REAL_SERVICE).research_briefing()["round"]
+        print(f"Research round: {current['name'] if current else 'none is open'}")
+    else:
+        print("The Researcher is switched off, or has no key yet")
 
 
 def _practice(args: argparse.Namespace) -> None:
@@ -131,6 +174,16 @@ def _practice(args: argparse.Namespace) -> None:
     for path in practise(trader, args.count):
         print(f"\n{path.read_text()}  Saved in {path.parent}", flush=True)
     print("\nThe texts that begin with 'Subject' are the emails that you would get, one for each day with signals.")
+
+
+def _practice_round(args: argparse.Namespace) -> None:
+    from agents.researcher.practice import practise_round
+    settings = load_settings(Path.cwd(), FOR_RESEARCH)
+    print(f"A practice research round with {settings.agents.model}. It takes 1 to 20 minutes and costs at most "
+          f"{settings.agents.round_budget_usd:.2f} USD.", flush=True)
+    for line in practise_round(_researcher(settings, args.address)):
+        print(f"  {line}", flush=True)
+    print(f"The round has ended. See {args.address}/research. The email about it is in data/practice/emails.")
 
 
 def _cases(args: argparse.Namespace) -> None:

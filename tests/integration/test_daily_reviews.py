@@ -46,7 +46,7 @@ QUOTE = "Both boards signed the merger agreement."
 SKIP = says(page(NEWS, text=f"Today. {QUOTE}"), tool("submit_review", **{
     **REVIEW, "verdict": "skip", "skip_reason": "being_acquired",
     "proof": {"text": "A takeover was signed.", "source": NEWS, "quote": QUOTE}}))
-LIMITS = AgentSettings("claude-haiku-5-5", Effort.HIGH, 10, 0.5, 15)
+LIMITS = AgentSettings("claude-haiku-5-5", Effort.HIGH, 10, 0.5, 15, 2, 0.6)
 DAY = "2024-06-14"
 MADE = evening(DAY)  # When the signals were made.
 

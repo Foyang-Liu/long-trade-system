@@ -12,13 +12,25 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from quant_service.advice import Refused, ReviewInvalid
 from quant_service.advice.briefing import concentration, signal_briefing, stock_summary
 from quant_service.advice.programs import SignOfLife, save_sign_of_life
+from quant_service.advice.research import (
+    NewNote,
+    RoundEnd,
+    close_round,
+    open_practice_round,
+    save_draft,
+    save_note,
+    start_final_test,
+    start_training,
+)
+from quant_service.advice.research_facts import experiment_facts, research_briefing
+from quant_service.advice.research_report import all_rounds, research_page
 from quant_service.advice.reviews import Review, all_reviews, save_review
 from quant_service.advice.runs import NewRun, RunResult, finish_run, list_runs, start_run
 from quant_service.api.access import COOKIE, COOKIE_SECONDS, LoginNeeded, check_access, login_cookie, own_page, same
@@ -43,13 +55,20 @@ from quant_service.registry import pages as strategy_pages
 from quant_service.registry import store
 from quant_service.registry.checks import CheckResult
 from quant_service.registry.lifecycle import live_checks, trial_checks
-from quant_service.registry.store import Status
+from quant_service.registry.store import NotAllowed, Status
+from quant_service.roles import Role
 from quant_service.rules.factors import FACTORS, FactorData
+from quant_service.rules.spec import RuleInvalid, parse_rule
 from quant_service.scanner.model import Performance, performance
 from quant_service.scanner.signals import get_signal, list_signals
 
 PRACTICE_NOTE = ('<div class="card" style="margin:0 0 20px"><b>Practice copy.</b> '
                  'These signals and results are not real.</div>')
+
+
+class RuleText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rule: Annotated[str, Field(max_length=5_000)]  # YAML, as in strategies/.
 
 
 def create_app(config: Config) -> FastAPI:
@@ -77,6 +96,11 @@ def create_app(config: Config) -> FastAPI:
     async def refused(request: Request, error: Refused) -> Response:
         return api_error(409, error.code, str(error))
 
+    @app.exception_handler(NotAllowed)
+    async def does_not_fit_the_status(request: Request, error: NotAllowed) -> Response:
+        return api_error(409, "NOT_ALLOWED", str(error))
+
+    @app.exception_handler(RuleInvalid)
     @app.exception_handler(ReviewInvalid)
     @app.exception_handler(PortfolioError)
     async def does_not_fit(request: Request, error: Exception) -> Response:
@@ -259,6 +283,16 @@ def create_app(config: Config) -> FastAPI:
     async def strategies(conn: Conn, status: str | None = None) -> list[dict]:
         return [_with_json(row) for row in store.all_versions(conn, status)]
 
+    @app.post("/v1/strategies/validate")
+    async def validate(sent: RuleText) -> dict:
+        """Checks a rule without saving it."""
+        return parse_rule(sent.rule).model_dump(mode="json")
+
+    @app.post("/v1/strategies", status_code=201)
+    async def new_draft(conn: Conn, request: Request, sent: RuleText) -> dict:
+        """A new strategy, or the next version of the one with this name."""
+        return _with_json(save_draft(conn, request.state.role, sent.rule, datetime.now(UTC)))
+
     @app.get("/v1/strategies/{strategy_id}")
     async def strategy(conn: Conn, strategy_id: str) -> dict:
         row, versions = strategy_or_404(conn, strategy_id)
@@ -270,18 +304,48 @@ def create_app(config: Config) -> FastAPI:
     async def experiments(conn: Conn, version_id: int) -> list[dict]:
         return [_with_json(row) for row in store.experiments(conn, version_id)]
 
+    @app.post("/v1/versions/{version_id}/experiments", status_code=202)
+    async def train(conn: Conn, request: Request, version_id: int) -> dict:
+        """The answer is the job. The training itself runs in the background."""
+        return dict(start_training(conn, request.state.role, version_id, datetime.now(UTC)))
+
+    @app.post("/v1/versions/{version_id}/submit", status_code=202)
+    async def submit(conn: Conn, request: Request, version_id: int) -> dict:
+        """The final test, also in the background. It cannot be undone."""
+        return dict(start_final_test(conn, config, request.state.role, version_id, datetime.now(UTC)))
+
     @app.get("/v1/versions/{version_id}/checks")
     async def checks_of_version(conn: Conn, version_id: int) -> list[dict]:
         return [vars(check) for check in store.newest_checks(conn, version_id)]
 
     @app.get("/v1/experiments/{experiment_id}")
-    async def experiment(conn: Conn, experiment_id: int) -> dict:
+    async def experiment(conn: Conn, request: Request, experiment_id: int) -> dict:
+        """The Researcher gets it in short, and of a final test only whether it was passed."""
+        if request.state.role == Role.RESEARCHER:
+            return found_or_404(experiment_facts(conn, experiment_id), "experiment")
         row = conn.execute("SELECT * FROM experiments WHERE id = ?", (experiment_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "No such experiment")
         trials = conn.execute("SELECT round, trial_no, params, train_result, test_result FROM experiment_trials "
                               "WHERE experiment_id = ? ORDER BY round, trial_no", (experiment_id,))
         return {**_with_json(row), "trials": [_with_json(trial) for trial in trials]}
+
+    @app.get("/research", response_class=Page)
+    async def rounds_page(conn: Conn) -> str:
+        return research_page(all_rounds(conn))
+
+    @app.get("/v1/research/briefing")
+    async def briefing_for_research(conn: Conn) -> dict:
+        return research_briefing(conn, config, datetime.now(UTC))
+
+    @app.post("/v1/research/notes", status_code=201)
+    async def note(conn: Conn, note: NewNote) -> dict:
+        return save_note(conn, note, datetime.now(UTC))
+
+    @app.post("/v1/research/rounds/{round_id}/finish")
+    async def finish_round(conn: Conn, round_id: int, end: RoundEnd) -> dict:
+        close_round(conn, round_id, end, datetime.now(UTC))
+        return {"id": round_id}
 
     @app.get("/v1/versions/{version_id}/performance")
     async def performance_of_version(conn: Conn, version_id: int) -> dict:
@@ -333,6 +397,10 @@ def create_app(config: Config) -> FastAPI:
         return {"status": "ok"}
 
     if config.is_practice:
+        @app.post("/v1/practice/round", status_code=201)
+        async def practice_round(conn: Conn) -> dict:
+            return {"id": open_practice_round(conn, datetime.now(UTC))["id"]}
+
         @app.post("/v1/practice/email")
         async def practice_email(conn: Conn, reviews: dict[int, Review | None]) -> dict:
             """Writes the emails that you would get about these signals to files, one for each day. Nothing is saved

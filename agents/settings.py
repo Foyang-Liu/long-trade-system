@@ -16,6 +16,7 @@ class Settings:
     anthropic_key: str = field(repr=False)
     trader_key: str = field(repr=False)
     sec_contact: str = field(repr=False)
+    researcher_key: str = field(default="", repr=False)  # Empty: the Researcher does not run.
 
     @property
     def spending_file(self) -> Path:
@@ -35,10 +36,11 @@ def load_settings(root: Path, needed: tuple[str, ...]) -> Settings:
     raw, env = yaml.safe_load(path.read_text()), read_env_file(root / AGENTS_ENV)
     missing = [name for name in needed if not env.get(name)]
     if missing:
-        raise AgentError(f"{AGENTS_ENV} has no {' and no '.join(missing)}. Run 'uv run quant keys' if there is no such "
-                         "file, then fill it in. The file explains each line.")
+        raise AgentError(f"{AGENTS_ENV} has no {' and no '.join(missing)}. Run 'uv run quant keys', which makes the "
+                         "file and adds the agents' keys. Then fill in the rest. The file explains each line.")
     contact = env.get("SEC_CONTACT", "")
     if "SEC_CONTACT" in needed and ("@" not in contact or not contact.isascii() or not contact.isprintable()):
         raise AgentError(f"{AGENTS_ENV}: SEC_CONTACT must be an email address")
     return Settings(agent_settings(raw["agents"]), run_files_folder(root / raw["database"]),
-                    env.get("ANTHROPIC_API_KEY", ""), env.get("TRADER_KEY", ""), contact)
+                    env.get("ANTHROPIC_API_KEY", ""), env.get("TRADER_KEY", ""), contact,
+                    env.get("RESEARCHER_KEY", ""))

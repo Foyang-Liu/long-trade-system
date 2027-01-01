@@ -113,14 +113,18 @@ class AgentSettings:
     monthly_budget_usd: float
     review_budget_usd: float
     run_minutes: int
+    round_budget_usd: float
+    research_run_budget_usd: float
     review_signals: bool = True  # False: the Trader is switched off.
+    find_rules: bool = True  # False: the Researcher is switched off.
 
 
 def agent_settings(raw: Mapping) -> AgentSettings:
     if raw["effort"] not in set(Effort):
         raise SystemExit(f"config.yaml: agents.effort must be {', '.join(Effort)}")
-    if not isinstance(raw.get("review_signals", True), bool):
-        raise SystemExit("config.yaml: agents.review_signals must be true or false")
+    for switch in ("review_signals", "find_rules"):
+        if not isinstance(raw.get(switch, True), bool):
+            raise SystemExit(f"config.yaml: agents.{switch} must be true or false")
     return AgentSettings(**{**raw, "effort": Effort(raw["effort"])})
 
 
@@ -129,6 +133,7 @@ class Keys:
     """Who may call the API. None: not set up yet, so nobody gets in with that role."""
     owner: str | None = field(default=None, repr=False)
     trader: str | None = field(default=None, repr=False)
+    researcher: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -169,7 +174,8 @@ def _watcher(env: Mapping[str, str]) -> WatcherSettings | None:
     return WatcherSettings(alive, daily) if alive or daily else None
 
 
-KEY_NAMES = ("OWNER_KEY", "TRADER_KEY")
+AGENT_KEYS = ("TRADER_KEY", "RESEARCHER_KEY")
+KEY_NAMES = ("OWNER_KEY", *AGENT_KEYS)
 AGENTS_ENV = ".env.agents"
 SHORTEST_KEY = 32  # Characters. The ones made by create_keys have 43.
 
@@ -178,7 +184,7 @@ def _keys(env: Mapping[str, str]) -> Keys:
     keys = [env.get(name) or None for name in KEY_NAMES]
     known = [key for key in keys if key]
     if any(len(key) < SHORTEST_KEY for key in known) or len(set(known)) < len(known):
-        raise SystemExit(f".env: {' and '.join(KEY_NAMES)} must differ and have at least {SHORTEST_KEY} characters. "
+        raise SystemExit(f".env: {', '.join(KEY_NAMES)} must differ and have at least {SHORTEST_KEY} characters. "
                          "Empty them and run: quant keys")
     return Keys(*keys)
 
@@ -193,17 +199,17 @@ def create_keys(root: Path) -> list[str]:
     return missing
 
 
-def share_trader_key(root: Path) -> bool:
-    """Copy the Trader's key to the agents' own file, so that their program never opens .env. Returns whether it
-    changed."""
-    path, key = root / AGENTS_ENV, read_env_file(root / ".env")["TRADER_KEY"]
-    if read_env_file(path).get("TRADER_KEY") == key:
+def share_agent_keys(root: Path) -> bool:
+    """Copy the agents' keys to their own file, so that their program never opens .env. Returns whether it changed."""
+    path, service = root / AGENTS_ENV, read_env_file(root / ".env")
+    keys, known = {name: service[name] for name in AGENT_KEYS}, read_env_file(path)
+    if all(known.get(name) == key for name, key in keys.items()):
         return False
     example = root / f"{AGENTS_ENV}.example"
     if not path.exists() and example.exists():
         path.touch(mode=0o600)
         path.write_text(example.read_text())
-    _write_env_file(path, {"TRADER_KEY": key})
+    _write_env_file(path, keys)
     return True
 
 

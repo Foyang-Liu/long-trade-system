@@ -91,7 +91,7 @@ def switch_off(folder):
 
 
 def test_run_reviews_until_it_is_stopped_and_says_goodbye(conn, market, command, old_handler, monkeypatch, capsys):
-    monkeypatch.setattr("agents.trader.daily.LOOK_WHEN_BUSY_SECONDS", 0.05)
+    monkeypatch.setattr("agents.program.LOOK_WHEN_BUSY_SECONDS", 0.05)
     stop_when_reviewed(market.database, 2)
     with pytest.raises(SystemExit) as end:
         command("run")
@@ -131,7 +131,7 @@ def test_review_shows_why_there_is_none(conn, command, capsys):
 def test_status_shows_the_state_the_costs_and_what_waits(command, folder, capsys):
     settings, now = load_settings(folder, ()), datetime.now(UTC)
     month = Month(settings.spending_file, settings.agents)
-    month.start("practice/1", now)
+    month.start("practice/1", now, 0.5)
     month.finish("practice/1", now, 0.25)
     command("status")
     out = capsys.readouterr().out

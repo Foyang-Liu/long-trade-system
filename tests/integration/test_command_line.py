@@ -59,7 +59,7 @@ cli.main()
     environment = {**os.environ, "PYTHONPATH": str(PROJECT), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
     for name in ("SHARADAR_API_KEY", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_TO", "WATCHER_ALIVE_URL",
                  "WATCHER_DAILY_URL",
-                 "TRADER_KEY"):
+                 "TRADER_KEY", "RESEARCHER_KEY"):
         environment.pop(name, None)
     environment["OWNER_KEY"] = OWNER_KEY
 

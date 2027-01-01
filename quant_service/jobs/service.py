@@ -8,7 +8,8 @@ from contextlib import AbstractContextManager, closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from quant_service.advice.programs import reviews_expected
+from quant_service.advice.programs import reviews_expected, rounds_expected
+from quant_service.advice.research import close_late_round, open_due_round, tell_researcher
 from quant_service.config import Config
 from quant_service.db import connect
 from quant_service.errors import trace
@@ -22,6 +23,7 @@ from quant_service.monitor.service_runs import heartbeat, service_started, servi
 from quant_service.monitor.watcher import ping
 from quant_service.notifier.deliver import ReviewWait, deliver
 from quant_service.notifier.mailer import Mailer
+from quant_service.scanner.scan import missed_days
 
 WORK_EVERY_SECONDS = 60
 CHECK_EVERY_SECONDS = 300
@@ -49,9 +51,15 @@ def work(conn: sqlite3.Connection, config: Config, tools: Tools, clock: Callable
         deliver(conn, tools.mailer, clock(), ReviewWait(awake_since) if is_waiting else None)
 
     queue.recover(conn, config.service.crash_tries, clock())
+    close_late_round(conn, clock())  # First, so that the Mac does not wake up days later to train for it.
     worker.plan(conn, clock())
     while worker.run_next(conn, config, tools, clock()):
+        close_late_round(conn, clock())  # Before the next job, which could be a training run of it.
+        tell_researcher(conn, clock())
         send()
+    tell_researcher(conn, clock())  # Also about jobs that were given up at the start of this function.
+    if awake_since is not None and rounds_expected(conn, config) and not missed_days(conn, worker.due_day(clock())):
+        open_due_round(conn, clock())
     send()
 
 

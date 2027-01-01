@@ -278,7 +278,7 @@ def test_cases_are_marked_right_or_wrong(tmp_path):
     from agents.budget import Month
     from agents.settings import Settings
     from quant_service.config import AgentSettings, Effort
-    settings = Settings(AgentSettings("claude-haiku-5-5", Effort.HIGH, 10, 0.5, 15), tmp_path / "logs", "", "", "")
+    settings = Settings(AgentSettings("claude-haiku-5-5", Effort.HIGH, 10, 0.5, 15, 2, 0.6), tmp_path / "logs", "", "", "")
 
     def clock():
         return datetime(2026, 7, 2, tzinfo=UTC)

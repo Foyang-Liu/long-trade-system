@@ -10,8 +10,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from quant_service.advice.research_report import round_email, round_summary
 from quant_service.advice.reviews import get_review
-from quant_service.notifier.events import EventType
+from quant_service.notifier.events import FOR_RESEARCHER, EventType
 from quant_service.notifier.mailer import Mailer, send_email
 from quant_service.notifier.texts import is_skipped, signals_email, status_email
 from quant_service.roles import Role
@@ -52,7 +53,8 @@ def deliver(conn: sqlite3.Connection, mailer: Mailer | None, now: datetime, wait
         if event["type"] == EventType.SIGNAL_CREATED:
             signal = get_signal(conn, payload["signal_id"])
             by_day.setdefault(signal["date"], []).append((event, signal))
-        elif send_email(conn, mailer, *status_email(payload), now):
+        elif send_email(conn, mailer, *(round_email(round_summary(conn, payload["round_id"]))
+                                        if event["type"] == EventType.ROUND_CLOSED else status_email(payload)), now):
             with conn:
                 _confirm(conn, [event], tries=1)
             sent += 1
@@ -65,12 +67,14 @@ def deliver(conn: sqlite3.Connection, mailer: Mailer | None, now: datetime, wait
 
 def _expire(conn: sqlite3.Connection, mailer: Mailer | None, now: datetime) -> None:
     """Age alone never ends an email to you: the machine may have slept since the signal was made. But a buy signal that
-    is no longer open is of no use, and without email set up nothing may pile up to be sent much later."""
+    is no longer open is of no use, and without email set up nothing may pile up to be sent much later. The
+    Researcher's events end with their round."""
     kept = None if mailer is None else Role.OWNER
     with conn:
         conn.execute(
-            "UPDATE events SET status = 'expired' WHERE status = 'pending' AND created_at < ? AND recipient IS NOT ?",
-            ((now - TOO_OLD).isoformat(), kept))
+            "UPDATE events SET status = 'expired' WHERE status = 'pending' AND created_at < ? AND recipient IS NOT ? "
+            "AND type NOT IN (?, ?)",
+            ((now - TOO_OLD).isoformat(), kept, *FOR_RESEARCHER))
         conn.execute(
             "UPDATE events SET status = 'expired' WHERE status = 'pending' AND type = ? AND EXISTS (SELECT 1 "
             "FROM signals s WHERE s.id = json_extract(events.payload, '$.signal_id') AND s.status = 'expired' "

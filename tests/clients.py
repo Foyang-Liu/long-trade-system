@@ -19,6 +19,10 @@ def trader(config: Config) -> TestClient:
     return _with_key(config, config.keys.trader)
 
 
+def researcher(config: Config) -> TestClient:
+    return _with_key(config, config.keys.researcher)
+
+
 def browser(config: Config) -> TestClient:
     """Logged in on the web pages, and sends forms the way a browser does."""
     client = nobody(config)

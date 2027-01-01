@@ -1,4 +1,4 @@
-"""Calls the service's API with the Trader's key. This is the agents' only way to the service."""
+"""Calls the service's API with an agent's key. This is the agents' only way to the service."""
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -36,6 +36,12 @@ class WaitingSignal:
     is_sale: bool
 
 
+@dataclass(frozen=True)
+class StartedRun:
+    id: int
+    most_usd: float  # What it may cost.
+
+
 class Service:
     def __init__(self, client: httpx.Client, sleep: Callable[[float], None] = time.sleep):
         """`client` knows the address and sends the key."""
@@ -62,9 +68,11 @@ class Service:
     def stock(self, instrument_id: int, as_of: date) -> dict:
         return self._call("GET", f"/v1/instruments/{instrument_id}/summary", params={"as_of": as_of.isoformat()})
 
-    def start_run(self, key: str, model: str, prompt_version: str, by_hand: bool = False) -> int:
-        run = NewRun(key=key, model=model, prompt_version=prompt_version, by_hand=by_hand)
-        return self._call("POST", "/v1/agent-runs", json=run.model_dump(mode="json"))["id"]
+    def start_run(self, key: str, model: str, prompt_version: str, by_hand: bool = False,
+                  round_id: int | None = None) -> StartedRun:
+        run = NewRun(key=key, model=model, prompt_version=prompt_version, by_hand=by_hand, round_id=round_id)
+        started = self._call("POST", "/v1/agent-runs", json=run.model_dump(mode="json"))
+        return StartedRun(started["id"], started["cost_usd"])
 
     def save_review(self, signal_id: int, review: Review) -> None:
         self._hand_in(f"/v1/signals/{signal_id}/review", review.model_dump(mode="json"))
@@ -105,6 +113,9 @@ class Service:
                 "deploy/mac.sh start. Or the practice copy with: uv run quant --practice serve") from None
         if answer.is_success:
             return answer.json()
+        if answer.status_code == 401:  # A restart of the service corrects it, so this is no reason to stop.
+            raise ServiceUnavailable("The service does not accept this key from .env.agents. Run: uv run quant keys. "
+                                     "Then restart the service: deploy/mac.sh start")
         try:
             problem = answer.json()["error"]
         except (ValueError, KeyError, TypeError):

@@ -37,7 +37,8 @@ def put_on(conn, rule, status="paper", now=None, monthly_excess=None, worst_fall
         conn.execute("INSERT INTO experiments (version_id, kind, is_practice, status, code_version, config, summary, started_at) "
                      "VALUES (?, 'train', 0, 'done', 'x', '{}', ?, ?)",
                      (version, json.dumps({"monthly_excess": monthly_excess or [0.01, -0.01] * 12, "worst_fall": worst_fall,
-                                           "start": "2020-01-01", "end": "2022-01-01"}), now.isoformat()))
+                                           "start": "2020-01-01", "end": "2022-01-01", "variations_tried": 1,
+                                           "chosen_params": rule.defaults()}), now.isoformat()))
         for step in {"paper": ("testing", "paper"), "live": ("testing", "paper", "live")}[status]:
             store.change_status(conn, version, step, "Test", "checks", now)
         conn.execute("DELETE FROM events")

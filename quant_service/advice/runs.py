@@ -6,18 +6,22 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from quant_service.advice import AlreadyDone, BudgetUsedUp, Refused, TriedEnough
+from quant_service.advice import AlreadyDone, BudgetUsedUp, Refused, RoundOver, TriedEnough
+from quant_service.advice.research import round_to_work_in
 from quant_service.config import AgentSettings
 from quant_service.roles import Role
 
 MOST_PAID_TRIES = 3  # A failure before anything was paid, such as no internet, does not count.
+SMALLEST_RUN_USD = 0.05  # With less left for a research round, a run could not do anything.
 
 Count = Annotated[int, Field(ge=0)]
 
 
 class NewRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    key: Annotated[str, Field(pattern=r"^[a-z]+:[0-9-]{1,20}$")]  # What the work is, such as review:812.
+    # What the work is, such as review:812. The same key again is another try at the same work.
+    key: Annotated[str, Field(pattern=r"^[a-z]+:[0-9-]{1,20}$")]
+    round_id: int | None = None  # The research round, for a run of the Researcher.
     model: Annotated[str, Field(min_length=1, max_length=100)]
     prompt_version: Annotated[str, Field(min_length=1, max_length=100)]
     by_hand: bool = False  # You asked for one more try.
@@ -46,16 +50,33 @@ def start_run(conn: sqlite3.Connection, agent: Role, run: NewRun, now: datetime,
             raise Refused(f"The run {run.key} is already running")
         if not run.by_hand and sum(row["cost_usd"] > 0 for row in earlier) >= MOST_PAID_TRIES:
             raise TriedEnough(f"The run {run.key} failed {MOST_PAID_TRIES} times")
+        most = settings.review_budget_usd if agent != Role.RESEARCHER else _most_for_research(conn, run, now, settings)
         spent = spent_this_month(conn, now)
-        if spent + settings.review_budget_usd > settings.monthly_budget_usd:
+        if spent + most > settings.monthly_budget_usd:
             raise BudgetUsedUp(f"The agents used {spent:.2f} of {settings.monthly_budget_usd:.2f} USD this month. "
                                "What is left is not enough for another run")
         run_id = conn.execute(
-            "INSERT INTO agent_runs (key, agent, attempt, model, prompt_version, cost_usd, started_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (run.key, agent, len(earlier) + 1, run.model, run.prompt_version, settings.review_budget_usd,
-             now.isoformat())).lastrowid
+            "INSERT INTO agent_runs (key, agent, round_id, attempt, model, prompt_version, cost_usd, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run.key, agent, run.round_id if agent == Role.RESEARCHER else None, len(earlier) + 1, run.model,
+             run.prompt_version, most, now.isoformat())).lastrowid
     return _get(conn, run_id)
+
+
+def _most_for_research(conn: sqlite3.Connection, run: NewRun, now: datetime, settings: AgentSettings) -> float:
+    """All runs of a research round share one limit. Each has a smaller one too, because a run that is cut off counts
+    with the most it may cost, and that must not use up the whole round."""
+    if round_to_work_in(conn, now)["id"] != run.round_id:
+        raise RoundOver("This research round is over")
+    left = settings.round_budget_usd - round_cost(conn, run.round_id)
+    if left < SMALLEST_RUN_USD:
+        raise BudgetUsedUp(f"This research round used its {settings.round_budget_usd:.2f} USD")
+    return min(left, settings.research_run_budget_usd)
+
+
+def round_cost(conn: sqlite3.Connection, round_id: int) -> float:
+    return conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM agent_runs WHERE round_id = ?",
+                        (round_id,)).fetchone()[0]
 
 
 def finish_run(conn: sqlite3.Connection, agent: Role, run_id: int, result: RunResult, now: datetime) -> dict:

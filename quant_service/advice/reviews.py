@@ -9,9 +9,10 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from quant_service.advice import Refused, ReviewInvalid
+from quant_service.advice.fields import Link, OneLine
 from quant_service.advice.runs import running_run
 from quant_service.roles import Role
 from quant_service.rules.engine import Side
@@ -41,13 +42,7 @@ ALLOWED = {Side.BUY: (Verdict.BUY, Verdict.SKIP), Side.SELL: (Verdict.SELL, Verd
 NEVER_HOLD = {SkipReason.ACCOUNTING_OR_FRAUD, SkipReason.SURVIVAL_IN_DOUBT, SkipReason.TOO_CONCENTRATED}
 
 
-def _one_line(text: object) -> object:
-    """The text goes into a plain email, where a line of its own could look like it came from the service."""
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split()) if isinstance(text, str) else text
-
-
-Text = Annotated[str, BeforeValidator(_one_line), Field(min_length=1, max_length=REASON_LENGTH)]
-Link = Annotated[str, Field(pattern=r"^https://[!-~]+$", max_length=500)]
+Text = Annotated[str, OneLine, Field(min_length=1, max_length=REASON_LENGTH)]
 
 
 class Reason(BaseModel):
@@ -61,7 +56,7 @@ class Proof(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: Text
     source: Link
-    quote: Annotated[str, BeforeValidator(_one_line), Field(min_length=SHORTEST_QUOTE, max_length=LONGEST_QUOTE)]
+    quote: Annotated[str, OneLine, Field(min_length=SHORTEST_QUOTE, max_length=LONGEST_QUOTE)]
 
 
 class Review(BaseModel):
@@ -70,7 +65,7 @@ class Review(BaseModel):
     verdict: Verdict
     skip_reason: SkipReason | None = None
     proof: Proof | None = None  # Only for a skip or a hold. Not for too_concentrated, which the service calculates.
-    summary: Annotated[str, BeforeValidator(_one_line), Field(min_length=1, max_length=SUMMARY_LENGTH)]
+    summary: Annotated[str, OneLine, Field(min_length=1, max_length=SUMMARY_LENGTH)]
     reasons_for: Annotated[list[Reason], Field(max_length=MAX_REASONS)]
     reasons_against: Annotated[list[Reason], Field(min_length=1, max_length=MAX_REASONS)]
     would_prove_it_wrong: Text

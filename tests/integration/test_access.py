@@ -2,7 +2,7 @@ import re
 from dataclasses import replace
 
 import pytest
-from clients import ADDRESS, browser, nobody, owner, trader
+from clients import ADDRESS, browser, nobody, owner, researcher, trader
 from fastapi.routing import APIRoute
 
 from quant_service.api.app import create_app
@@ -13,7 +13,14 @@ NOW_FOR_THE_TRADER = {
     "POST /v1/agent-runs/{run_id}/finish",
     "GET /v1/signals/{signal_id}/briefing", "POST /v1/signals/{signal_id}/review", "POST /v1/agent-program",
     "GET /v1/instruments/{instrument_id}/summary"}
-ONLY_THE_TRADER = {a for a in NOW_FOR_THE_TRADER if a.startswith("POST")}
+NOW_FOR_THE_RESEARCHER = {
+    "GET /v1/events", "POST /v1/events/{event_id}/confirm", "POST /v1/agent-runs",
+    "POST /v1/agent-runs/{run_id}/finish", "POST /v1/agent-program", "GET /v1/research/briefing",
+    "POST /v1/research/notes", "POST /v1/research/rounds/{round_id}/finish", "POST /v1/strategies/validate",
+    "POST /v1/strategies", "POST /v1/versions/{version_id}/experiments", "POST /v1/versions/{version_id}/submit",
+    "GET /v1/experiments/{experiment_id}"}
+ONLY_FOR_AGENTS = {a for a in NOW_FOR_THE_TRADER if a.startswith("POST")} | {
+    "POST /v1/research/notes", "POST /v1/research/rounds/{round_id}/finish"}
 OPEN = {"GET /v1/health", "GET /login", "POST /login"}
 
 
@@ -31,11 +38,12 @@ def test_every_address_is_closed_to_callers_it_is_not_for(config, conn):
     """Goes through the addresses that really exist, so a new one is the owner's alone until this list says
     otherwise."""
     addresses = every_address(config)
-    assert len(addresses) > 35 and set(addresses) >= NOW_FOR_THE_TRADER | OPEN
+    assert len(addresses) > 35 and set(addresses) >= NOW_FOR_THE_TRADER | NOW_FOR_THE_RESEARCHER | OPEN
     for address in set(addresses) - OPEN:
         assert status_of(nobody(config), address) == (401 if " /v1" in address else 303), address
         assert (status_of(trader(config), address) != 403) == (address in NOW_FOR_THE_TRADER), address
-        assert (status_of(owner(config), address) != 403) == (address not in ONLY_THE_TRADER), address
+        assert (status_of(researcher(config), address) != 403) == (address in NOW_FOR_THE_RESEARCHER), address
+        assert (status_of(owner(config), address) != 403) == (address not in ONLY_FOR_AGENTS), address
 
 
 def test_a_wrong_key_is_refused_and_not_repeated(config):

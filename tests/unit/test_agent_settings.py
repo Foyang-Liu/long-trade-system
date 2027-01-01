@@ -9,7 +9,7 @@ import pytest
 from agents import AgentError, main
 from agents.budget import PRICES
 from agents.settings import load_settings
-from quant_service.config import PRACTICE_PORT, create_keys, load_config, read_env_file, share_trader_key
+from quant_service.config import PRACTICE_PORT, create_keys, load_config, read_env_file, share_agent_keys
 
 PROJECT = Path(__file__).parents[2]
 EVERYTHING = ("ANTHROPIC_API_KEY", "TRADER_KEY", "SEC_CONTACT")
@@ -34,22 +34,23 @@ def run_command(monkeypatch, folder, *words):
     main.main()
 
 
-def test_the_agents_get_only_the_traders_key(folder):
+def test_the_agents_get_only_their_own_keys(folder):
     (folder / ".env").write_text("SMTP_PASSWORD=secret\n")
     create_keys(folder)
-    assert share_trader_key(folder) and not share_trader_key(folder)
+    assert share_agent_keys(folder) and not share_agent_keys(folder)
     path = folder / ".env.agents"
     text, service = path.read_text(), read_env_file(folder / ".env")
-    assert read_env_file(path) == {"ANTHROPIC_API_KEY": "", "SEC_CONTACT": "", "TRADER_KEY": service["TRADER_KEY"]}
+    assert read_env_file(path) == {"ANTHROPIC_API_KEY": "", "SEC_CONTACT": "", "TRADER_KEY": service["TRADER_KEY"],
+                                   "RESEARCHER_KEY": service["RESEARCHER_KEY"]}
     assert service["OWNER_KEY"] not in text and "secret" not in text and "platform.claude.com" in text
     assert path.stat().st_mode & 0o777 == 0o600
 
 
-def test_a_changed_trader_key_is_copied_and_the_rest_stays(filled):
-    (filled / ".env").write_text("TRADER_KEY=new\n")
-    assert share_trader_key(filled)
+def test_a_changed_key_is_copied_and_the_rest_stays(filled):
+    (filled / ".env").write_text("TRADER_KEY=new\nRESEARCHER_KEY=other\n")
+    assert share_agent_keys(filled)
     assert read_env_file(filled / ".env.agents") == {"ANTHROPIC_API_KEY": "sk-ant-x", "SEC_CONTACT": "me@example.com",
-                                                     "TRADER_KEY": "new"}
+                                                     "TRADER_KEY": "new", "RESEARCHER_KEY": "other"}
 
 
 def test_settings_come_from_the_agents_file_only(filled, monkeypatch):
